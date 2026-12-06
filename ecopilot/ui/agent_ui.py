@@ -7,8 +7,9 @@ import streamlit as st
 
 from .. import agent, viz
 from ..tasks import TASKS
-from .components import data_banner, provenance_block, section
+from .components import data_banner, provenance_block, section, selection_card
 from .state import get_data, get_engine
+from .theme import PALETTE
 
 
 def render() -> None:
@@ -38,17 +39,13 @@ def render() -> None:
         with col:
             try:
                 is_sel = i == chosen_idx
-                st.markdown(
-                    f"""
-<div style="border:2px solid {'#0e9f6e' if is_sel else '#e5e7eb'};
-     border-radius:12px; padding:12px 14px; height:100%;
-     background:{'#f0fdf7' if is_sel else '#ffffff'}; cursor:pointer;">
-  <b>{case.title}</b>
-  <div style="color:#6b7280; font-size:0.82rem; margin-top:4px;">
-  {TASKS[case.task_key].label} · {case.length} output</div>
-</div>""", unsafe_allow_html=True)
+                selection_card(
+                    case.title,
+                    f"{TASKS[case.task_key].label} · {case.length} output",
+                    selected=is_sel,
+                )
                 if st.button("Select", key=f"case_{i}",
-                             use_container_width=True):
+                             width="stretch"):
                     st.session_state["agent_case"] = i
                     st.rerun()
             except Exception:
@@ -66,10 +63,10 @@ def render() -> None:
     with c2:
         st.markdown("")
         st.markdown(
-            f"<div style='color:#6b7280; font-size:0.9rem; padding-top:6px;'>"
-            f"The ladder starts at the greenest model that clears a "
-            f"55% quality bar and escalates until validation passes or the "
-            f"budget is spent.</div>", unsafe_allow_html=True)
+            f"<div style='color:{PALETTE['text_secondary']}; font-size:0.9rem; padding-top:6px;'>"
+            "The ladder starts at the greenest model that clears a "
+            "55% quality bar and escalates until validation passes or the "
+            "budget is spent.</div>", unsafe_allow_html=True)
 
     # ---- run ------------------------------------------------------------------
     if st.button("▶ Run the escalation", type="primary"):
@@ -86,13 +83,13 @@ def render() -> None:
         left, right = st.columns([1, 2])
         with left:
             st.plotly_chart(viz.budget_gauge(spent, run.budget_g),
-                            use_container_width=True)
+                            width="stretch")
             st.markdown(
                 f"""
-<div style="color:#374151; font-size:0.9rem;">
-<b>Total spent:</b> {spent:.2f} gCO₂e across {len(run.attempts)} attempt(s)<br>
-<b>Validated by:</b> {run.validated_by or "— none —"}<br>
-<b>Frontier shortcut:</b> {run.frontier_model or "—"} at
+<div class="eco-card" style="color:{PALETTE['text_secondary']}; font-size:0.9rem;">
+<b style="color:{PALETTE['text_primary']};">Total spent:</b> {spent:.2f} gCO₂e across {len(run.attempts)} attempt(s)<br>
+<b style="color:{PALETTE['text_primary']};">Validated by:</b> {run.validated_by or "— none —"}<br>
+<b style="color:{PALETTE['text_primary']};">Frontier shortcut:</b> {run.frontier_model or "—"} at
 {run.frontier_cost_g:.2f} gCO₂e
 </div>""", unsafe_allow_html=True)
             if run.validated_by and run.frontier_cost_g > 0:
@@ -112,7 +109,7 @@ def render() -> None:
                 "validation": "✔ passed" if a.passed else "✖ failed",
                 "budget": "⚠ exceeded" if a.budget_exceeded else "ok",
             } for a in run.attempts]
-            st.dataframe(pd.DataFrame(rows), use_container_width=True,
+            st.dataframe(pd.DataFrame(rows), width="stretch",
                          hide_index=True)
 
     # ---- why this design --------------------------------------------------------

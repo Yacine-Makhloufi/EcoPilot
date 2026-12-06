@@ -17,6 +17,7 @@ import streamlit as st
 from ecopilot.ui import (agent_ui, assistant_ui, explorer, home, methodology,
                          router, simulator_ui)
 from ecopilot.ui.state import get_data
+from ecopilot.ui.theme import PALETTE, inject_theme
 
 st.set_page_config(
     page_title="EcoPilot — Smarter AI. Lower Impact.",
@@ -24,6 +25,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+inject_theme()
 
 # Data loads once, cached; a missing file shows a clear error.
 data = get_data()
@@ -32,25 +34,23 @@ if data is not None:
     # Sidebar identity + data status
     with st.sidebar:
         st.markdown(
-            """
-            <div style="padding:0.9rem 0.6rem; border-radius:12px;
-                        background:linear-gradient(120deg,#052e22,#0b4a35);
-                        margin-bottom:0.8rem;">
-              <div style="color:#ffffff; font-weight:800; font-size:1.15rem;">
+            f"""
+            <div class="eco-sidebar-brand">
+              <div style="color:{PALETTE['text_primary']}; font-weight:800; font-size:1.15rem;">
                 🌱 EcoPilot</div>
-              <div style="color:#9fd8bf; font-size:0.78rem;">
+              <div style="color:{PALETTE['emerald']}; font-size:0.78rem; margin-top:2px;">
                 Smarter AI. Lower impact.</div>
             </div>
             """, unsafe_allow_html=True)
         if data.is_synthetic:
             st.markdown(
-                "<span style='background:#fef3c7;color:#92400e;padding:2px 8px;"
-                "border-radius:999px;font-size:0.72rem;font-weight:600;'>"
+                f"<span class='eco-pill' style='background:{PALETTE['warning']}24;"
+                f"color:{PALETTE['warning']};border:1px solid {PALETTE['warning']}55;'>"
                 "SYNTHETIC FALLBACK DATA</span>", unsafe_allow_html=True)
         else:
             st.markdown(
-                "<span style='background:#dcfce7;color:#166534;padding:2px 8px;"
-                "border-radius:999px;font-size:0.72rem;font-weight:600;'>"
+                f"<span class='eco-pill' style='background:{PALETTE['emerald']}24;"
+                f"color:{PALETTE['success']};border:1px solid {PALETTE['emerald']}55;'>"
                 "OFFICIAL DATASET</span>", unsafe_allow_html=True)
         st.caption(f"{data.provenance.n_models} models · "
                    f"{data.provenance.n_snapshots} snapshots · "

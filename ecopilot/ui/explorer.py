@@ -80,7 +80,7 @@ def render() -> None:
         frontier_col="frontier", impact_label=m_label,
         impact_unit=m_unit.split()[0],
         quality_label=bench_key.replace("_", " ").title())
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # ---- dominated table ---------------------------------------------------
     section("Dominated models — and what dominates them",
@@ -104,7 +104,7 @@ def render() -> None:
                 f"{m_label} saved": f"{imp_gain:.0%}",
             })
     if dom_rows:
-        st.dataframe(pd.DataFrame(dom_rows), use_container_width=True,
+        st.dataframe(pd.DataFrame(dom_rows), width="stretch",
                      height=300)
     else:
         st.info("No dominated models for this combination — every model "
@@ -128,7 +128,7 @@ def render() -> None:
         })
         c_left, c_right = st.columns([3, 2])
         with c_left:
-            st.dataframe(comp_out.set_index("model"), use_container_width=True)
+            st.dataframe(comp_out.set_index("model"), width="stretch")
         with c_right:
             fig2 = viz.savings_bars(
                 [m for m in comp.index],
@@ -136,7 +136,7 @@ def render() -> None:
                  for m in comp.index],
                 m_label, m_unit)
             fig2.update_layout(yaxis_title=f"vs most impactful selected")
-            st.plotly_chart(fig2, use_container_width=True)
+            st.plotly_chart(fig2, width="stretch")
 
     provenance_block(data, {
         "task": task.label, "benchmark": bench_key,

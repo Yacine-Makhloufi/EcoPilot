@@ -521,6 +521,101 @@ def test_router_ui_apptest_navigation_constraints_sensitivity_and_handoff():
     assert not at_home.exception
 
 
+def test_dark_emerald_design_system_config_and_plotly():
+    """Milestone 4.4: verify Streamlit theme config, shared tokens/CSS, dark Plotly
+    layout, and absence of deprecated use_container_width across UI modules."""
+    import tomllib
+    from ecopilot import viz
+    from ecopilot.ui import theme
+
+    root = Path(__file__).resolve().parents[1]
+    cfg_path = root / ".streamlit" / "config.toml"
+    assert cfg_path.is_file()
+    with cfg_path.open("rb") as fh:
+        cfg = tomllib.load(fh)
+
+    t = cfg["theme"]
+    assert t["base"] == "dark"
+    assert t["primaryColor"].upper() == "#10B981"
+    assert t["backgroundColor"].upper() == "#07110E"
+    assert t["secondaryBackgroundColor"].upper() == "#0D1B16"
+    assert t["textColor"].upper() == "#F0FDF4"
+
+    css = theme.get_theme_css()
+    for token in ("#07110E", "#0D1B16", "#12231B", "#10B981", "#2DD4BF", "#F0FDF4", "#244234"):
+        assert token in css
+
+    assert viz.LAYOUT["template"] == "plotly_dark"
+    assert viz.LAYOUT["plot_bgcolor"] == theme.PALETTE["bg_secondary"]
+    assert viz.LAYOUT["hoverlabel"]["bgcolor"] == theme.PALETTE["bg_card"]
+    gauge = viz.budget_gauge(1.2, 5.0)
+    assert gauge.data[0].gauge.bgcolor == theme.PALETTE["bg_card"]
+
+    ui_files = [root / "app.py"] + sorted((root / "ecopilot" / "ui").glob("*.py"))
+    for p in ui_files:
+        text = p.read_text(encoding="utf-8")
+        assert "use_container_width" not in text, f"Deprecated use_container_width in {p.name}"
+
+
+def test_all_seven_pages_render_in_dark_theme_without_errors():
+    """Verify every EcoPilot page renders cleanly with injected Dark Emerald CSS."""
+    from streamlit.testing.v1 import AppTest
+
+    root = Path(__file__).resolve().parents[1]
+    at_main = AppTest.from_file(str(root / "app.py"), default_timeout=60).run()
+    assert not at_main.exception
+    assert [t.value for t in at_main.title] == ["Smart Router"]
+    assert any("--eco-emerald" in m.value for m in at_main.markdown)
+
+    for mod_name, expected_title in (
+        ("explorer", "EcoExplorer"),
+        ("simulator_ui", "EcoSimulator"),
+        ("agent_ui", "Adaptive EcoAgent"),
+        ("assistant_ui", "Prompt Efficiency Assistant"),
+        ("methodology", "Data & Methodology"),
+    ):
+        script = (
+            "from ecopilot.ui.theme import inject_theme\n"
+            f"from ecopilot.ui import {mod_name}\n"
+            "inject_theme()\n"
+            f"{mod_name}.render()\n"
+        )
+        at = AppTest.from_string(script, default_timeout=60).run()
+        assert not at.exception, f"Exception on {mod_name}: {at.exception}"
+        assert expected_title in [ti.value for ti in at.title]
+
+        if mod_name == "agent_ui":
+            run_btn = [b for b in at.button if "Run the escalation" in b.label][0]
+            run_btn.click().run()
+            assert not at.exception
+
+    # Home renders hero banner via markdown without st.title
+    at_home = AppTest.from_string(
+        "from ecopilot.ui.theme import inject_theme\nfrom ecopilot.ui import home\ninject_theme()\nhome.render()\n",
+        default_timeout=60,
+    ).run()
+    assert not at_home.exception
+    assert any("eco-hero" in m.value for m in at_home.markdown)
+
+
+def test_methodology_page_profile_weights_match_engine():
+    """Methodology UI must render exact DecisionEngine PRIORITY_PROFILES weights."""
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_string(
+        "from ecopilot.ui.theme import inject_theme\nfrom ecopilot.ui import methodology\ninject_theme()\nmethodology.render()\n",
+        default_timeout=60,
+    ).run()
+    assert not at.exception
+    md_text = "\n".join(m.value for m in at.markdown)
+    for info in PRIORITY_PROFILES.values():
+        w = info["weights"]
+        expected_row = f"| {info['label']} | {w['impact']:.2f} | {w['quality']:.2f} | {w['latency']:.2f} |"
+        assert expected_row in md_text, f"Missing engine profile row: {expected_row}"
+    assert "| Green | 0.8 |" not in md_text
+    assert "| Quality | 0.25 |" not in md_text
+
+
 # ---------------------------------------------------------------- simulator
 
 

@@ -26,13 +26,14 @@ from ..pareto import pareto_mask
 from ..tasks import TASKS, TASK_ORDER, classify_text
 from .. import viz
 from .components import (
-    confidence_badge,
+    confidence_card,
     data_banner,
     provenance_block,
     section,
     tile,
 )
 from .state import get_data, get_engine
+from .theme import PALETTE
 
 EXAMPLES = {
     "Write a Python function that sorts a list of objects by date.": "coding",
@@ -76,13 +77,13 @@ def _fmt_std_hint(std_val: float | None, unit: str, extra: str = "") -> str:
 
 def _fmt_saving(sv: float | None, qb_or_cur_label: str) -> tuple[str, str]:
     if sv is None or not np.isfinite(sv):
-        return "n/a", "#6b7280"
+        return "n/a", PALETTE["text_secondary"]
     v = float(sv)
     if v > 0:
-        return f"−{v:.0%}", "#0e9f6e"
+        return f"−{v:.0%}", PALETTE["success"]
     if abs(v) < 0.005:
-        return "0%", "#6b7280"
-    return f"+{abs(v):.0%}", "#f59e0b"
+        return "0%", PALETTE["text_secondary"]
+    return f"+{abs(v):.0%}", PALETTE["warning"]
 
 
 def _classify_rejection(reasons: list[str]) -> str:
@@ -310,7 +311,7 @@ def render() -> None:
             f"Quality ({rec.benchmark_key})",
             f"{best.quality:.1f}" if np.isfinite(best.quality) else "n/a",
             f"{qr_txt} of strongest eligible" + (f" ({qb.model})" if qb else ""),
-            color="#0e9f6e",
+            color=PALETTE["success"],
         )
     with r1c2:
         sv_q = DecisionEngine.savings(best, qb, metric)
@@ -334,21 +335,7 @@ def render() -> None:
         else:
             tile("vs your baseline", "—", "select a baseline model above")
     with r1c4:
-        rel_std_txt = f"±{conf['rel_std']:.0%}" if np.isfinite(conf["rel_std"]) else "±n/a"
-        age_txt = f"{int(conf['age_days'])}d age" if np.isfinite(conf["age_days"]) else "age n/a"
-        st.markdown(
-            f"""
-            <div style="border:1px solid #e5e7eb; border-radius:12px; padding:14px 16px;
-                        background:#ffffff; height:100%;">
-              <div style="font-size:0.78rem; color:#6b7280; text-transform:uppercase;
-                          letter-spacing:0.04em;">Data confidence</div>
-              <div style="margin-top:6px;">{confidence_badge(conf['badge'])}</div>
-              <div style="font-size:0.78rem; color:#9ca3af; margin-top:6px;">
-                coverage {conf['coverage']:.0%} · {rel_std_txt} std · {age_txt}
-              </div>
-            </div>""",
-            unsafe_allow_html=True,
-        )
+        confidence_card(conf)
 
     # Row 2: Per-query environmental & latency telemetry (never 0 on missing)
     r2c1, r2c2, r2c3, r2c4 = st.columns(4)
@@ -600,7 +587,7 @@ def render() -> None:
                     "Decision robustness",
                     "Sensitive" if sres.is_unstable else "Stable",
                     "changes under weight/bar shifts" if sres.is_unstable else "consistent across profiles",
-                    color="#f59e0b" if sres.is_unstable else "#0e9f6e",
+                    color=PALETTE["warning"] if sres.is_unstable else PALETTE["success"],
                 )
             st.markdown("**Winner by standard priority profile:**")
             prof_tbl = sres.profile_sweep.copy()

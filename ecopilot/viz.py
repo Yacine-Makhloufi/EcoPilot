@@ -11,22 +11,56 @@ from __future__ import annotations
 import pandas as pd
 import plotly.graph_objects as go
 
-ACCENT = "#0e9f6e"        # recommended / frontier
-GREY = "#9ca3af"          # dominated / inactive
-BLUE = "#3b82f6"          # baseline
-ORANGE = "#f59e0b"        # budget / warning
+from .ui.theme import PALETTE
+
+ACCENT = PALETTE["emerald"]        # recommended / frontier
+TEAL = PALETTE["teal"]             # secondary accent / alternatives
+GREY = "#64748B"                   # dominated / inactive
+BLUE = PALETTE["info"]             # baseline
+ORANGE = PALETTE["warning"]        # budget / warning
 
 LAYOUT = dict(
-    template="plotly_white",
-    font=dict(family="Inter, sans-serif", size=13),
-    margin=dict(l=60, r=30, t=40, b=50),
-    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    template="plotly_dark",
+    paper_bgcolor="rgba(0,0,0,0)",
+    plot_bgcolor=PALETTE["bg_secondary"],
+    font=dict(family="Inter, sans-serif", size=13, color=PALETTE["text_primary"]),
+    margin=dict(l=60, r=30, t=44, b=50),
+    legend=dict(
+        orientation="h",
+        yanchor="bottom",
+        y=1.02,
+        xanchor="right",
+        x=1,
+        bgcolor="rgba(18, 35, 27, 0.85)",
+        bordercolor=PALETTE["border"],
+        borderwidth=1,
+        font=dict(color=PALETTE["text_primary"], size=12),
+    ),
+    hoverlabel=dict(
+        bgcolor=PALETTE["bg_card"],
+        bordercolor=PALETTE["emerald"],
+        font=dict(color=PALETTE["text_primary"], size=12),
+    ),
     coloraxis_showscale=False,
 )
 
 
 def apply(fig: go.Figure) -> go.Figure:
     fig.update_layout(**LAYOUT)
+    fig.update_xaxes(
+        gridcolor="rgba(167, 184, 173, 0.12)",
+        zerolinecolor="rgba(167, 184, 173, 0.22)",
+        linecolor=PALETTE["border"],
+        tickfont=dict(color=PALETTE["text_secondary"]),
+        title_font=dict(color=PALETTE["text_primary"]),
+    )
+    fig.update_yaxes(
+        gridcolor="rgba(167, 184, 173, 0.12)",
+        zerolinecolor="rgba(167, 184, 173, 0.22)",
+        linecolor=PALETTE["border"],
+        tickfont=dict(color=PALETTE["text_secondary"]),
+        title_font=dict(color=PALETTE["text_primary"]),
+    )
     return fig
 
 
@@ -57,7 +91,7 @@ def pareto_scatter(df: pd.DataFrame, *, quality_col: str, impact_col: str,
         fig.add_trace(go.Scatter(
             x=front[impact_col], y=front[quality_col], mode="markers+lines",
             name="Pareto frontier", line=dict(color=ACCENT, width=2, dash="dot"),
-            marker=dict(color=ACCENT, size=12, line=dict(width=1, color="white")),
+            marker=dict(color=ACCENT, size=12, line=dict(width=1.5, color=PALETTE["bg_main"])),
             customdata=list(front.index),
             hovertemplate="<b>%{customdata}</b><br>%{y:.0f} quality<br>"
                           f"%{{x:.3g}} {impact_unit}<extra></extra>"))
@@ -85,6 +119,8 @@ def savings_bars(labels: list[str], values: list[float | None],
     fig = go.Figure(go.Bar(
         x=labels, y=y_vals,
         marker_color=colors, text=text, textposition="outside",
+        textfont=dict(color=PALETTE["text_primary"]),
+        cliponaxis=False,
         hovertemplate="%{x}: %{text}<extra></extra>"))
     fig.update_yaxes(title=f"{metric_label} saving vs baseline ({unit} avoided)")
     fig.update_yaxes(tickformat=".0%")
@@ -127,7 +163,7 @@ def router_tradeoff_scatter(
         fig.add_trace(go.Scatter(
             x=other_elig["impact"], y=other_elig["quality"], mode="markers",
             name="Eligible alternatives",
-            marker=dict(color="#6ee7b7", size=10, opacity=0.85, line=dict(width=1, color=ACCENT)),
+            marker=dict(color=TEAL, size=10, opacity=0.85, line=dict(width=1, color=ACCENT)),
             customdata=list(other_elig.index),
             hovertemplate="<b>%{customdata}</b><br>Quality %{y:.1f}<br>"
                           f"%{{x:.3g}} {impact_unit}<extra></extra>"))
@@ -142,7 +178,7 @@ def router_tradeoff_scatter(
             fig.add_trace(go.Scatter(
                 x=[r["impact"]], y=[r["quality"]], mode="markers",
                 name=f"{label}: {model_name}",
-                marker=dict(color=color, size=size, symbol=symbol, line=dict(width=1, color="white")),
+                marker=dict(color=color, size=size, symbol=symbol, line=dict(width=1.5, color=PALETTE["bg_main"])),
                 hovertemplate=f"<b>{model_name}</b> ({label})<br>Quality %{{y:.1f}}<br>"
                               f"%{{x:.3g}} {impact_unit}<extra></extra>"))
 
@@ -174,18 +210,26 @@ def budget_gauge(spent: float, budget: float, unit: str = "gCO2e") -> go.Figure:
     fig = go.Figure(go.Indicator(
         mode="gauge+number",
         value=spent,
-        number=dict(valueformat=".2f", suffix=f" {unit}"),
-        title=dict(text=f"Carbon budget: {budget:.1f} {unit}", font=dict(size=14)),
+        number=dict(valueformat=".2f", suffix=f" {unit}", font=dict(color=PALETTE["text_primary"])),
+        title=dict(text=f"Carbon budget: {budget:.1f} {unit}", font=dict(size=14, color=PALETTE["text_primary"])),
         gauge=dict(
-            axis=dict(range=[0, max(budget, spent * 1.05)], tickwidth=1),
+            axis=dict(range=[0, max(budget, spent * 1.05)], tickwidth=1,
+                      tickcolor=PALETTE["text_secondary"],
+                      tickfont=dict(color=PALETTE["text_secondary"])),
             bar=dict(color=ACCENT if spent <= budget else ORANGE),
-            bgcolor="white",
+            bgcolor=PALETTE["bg_card"],
+            bordercolor=PALETTE["border"],
             steps=[
-                dict(range=[0, budget], color="#e6f6ef"),
+                dict(range=[0, budget], color="rgba(16, 185, 129, 0.18)"),
             ],
             threshold=dict(line=dict(color=ORANGE, width=3), value=budget),
         )))
-    fig.update_layout(height=230, margin=dict(l=40, r=40, t=60, b=20))
+    fig.update_layout(
+        height=230,
+        margin=dict(l=40, r=40, t=60, b=20),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(color=PALETTE["text_primary"]),
+    )
     return fig
 
 
@@ -209,11 +253,13 @@ def scenario_bars(results, attribute: str, title: str, unit: str) -> go.Figure:
     names = [r.name for r in results]
     raw_vals = [getattr(r, attribute) for r in results]
     y_vals = [float(v) if (v is not None and pd.notna(v)) else 0.0 for v in raw_vals]
-    colors = [BLUE, ACCENT, "#7ee0b3"][: len(results)]
+    colors = [BLUE, ACCENT, TEAL][: len(results)]
     fig = go.Figure(go.Bar(
         x=names, y=y_vals, marker_color=colors,
         text=[_fmt_bar_value(v, unit) for v in raw_vals],
         textposition="outside",
+        textfont=dict(color=PALETTE["text_primary"]),
+        cliponaxis=False,
         hovertemplate="<b>%{x}</b><br>%{text}<extra></extra>"))
     fig.update_yaxes(title=f"{title} ({unit})")
     return apply(fig)

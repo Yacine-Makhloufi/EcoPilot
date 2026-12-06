@@ -92,7 +92,7 @@ def render() -> None:
         rows = pa.output_target_impact(data, model, metric)
         if rows:
             m_unit = ENV_METRICS[metric][2]
-            st.dataframe(pd.DataFrame(rows), use_container_width=True,
+            st.dataframe(pd.DataFrame(rows), width="stretch",
                          hide_index=True)
             st.caption(f"Per-query {ENV_METRICS[metric][1].lower()} "
                        f"({m_unit}, Combined scenario) for each output-length "
