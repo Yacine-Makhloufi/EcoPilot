@@ -26,5 +26,6 @@ Thumbs.db
 
 # Datasets & generated artifacts (reproducible via scripts/generate_synthetic_dataset.py)
 data/*.csv
+offline_demo/
 *.log
 *.tmp

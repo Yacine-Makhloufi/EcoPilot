@@ -1,156 +1,90 @@
-# 🌱 EcoPilot — Smarter AI. Lower Impact.
+# EcoPilot
 
-**Environmental intelligence for AI model selection.**
+Environmental intelligence for AI model selection. EcoPilot helps compare model quality, latency, and dataset-reported environmental impact, then explains the constraints behind a recommendation.
+
 Built for the MindShift 3.0 Data Science & AI Hackathon (GDSC ENET'Com, Dec 5–6, 2026).
 
-AI users and organisations choose models with almost no visibility into the
-environmental cost of their choices. EcoPilot turns the trade-off between
-**quality, performance and impact** into an explicit, quality-constrained
-decision — and shows its work.
+## Quick start
 
-> The core question EcoPilot answers is not *"which model is greenest?"* but
-> **"which model provides sufficient quality with the lowest environmental
-> impact?"**
-
----
-
-## What it does — one decision system, four experiences
-
-| Experience | What you get |
-|---|---|
-| 🧭 **Smart Router** | Type a task → get the recommended model, with a quality bar you control, explainability ("Why this model?"), savings vs **two baselines** and a data-confidence badge |
-| 🔭 **EcoExplorer** | Quality-vs-impact landscape with the **Pareto frontier**, dominated models *and what dominates them*, side-by-side comparison |
-| 🏢 **EcoSimulator** | Organisational-scale projections (volume × task mix × per-query impact), current vs conservative vs aggressive routing, **with the full calculation shown** |
-| 🤖 **Adaptive EcoAgent** | Constraint-based escalation under a live carbon budget — validate, then escalate; never trust self-reported confidence |
-| ✂️ Prompt Assistant | Token estimates, redundancy detection, a shorter equivalent prompt, and dataset-backed impact of **output-length targets** |
-| 🔬 Data & Methodology | The audit trail: schema resolution, validation checks, benchmark coverage, snapshot completeness, provenance, and every formula used |
-
-![Smart Router](assets/screenshots/router.png)
-![EcoExplorer](assets/screenshots/explorer.png)
-
-### The logic behind everything
-
-**Understand** the data (validated, with provenance) → **Evaluate** eligibility
-(quality is a *requirement*, never a currency) → **Optimize** (greenest
-eligible option per priority) → **Measure** (savings, uncertainty, vs clearly
-defined baselines).
-
----
-
-## Quick start (isolated `.venv` setup)
-
-> Avoid relying on the Windows Store `python` stub. Create and activate an isolated project `.venv` using a real Python 3.12 installation:
+Requires Python 3.12 (verified locally with Python 3.12.9). From the repository root, in PowerShell:
 
 ```powershell
-# 1. Create virtual environment (Windows PowerShell)
-python -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
-# 2. Install pinned dependencies
-pip install -r requirements.txt
-
-# 3. Ensure the official dataset is in ./data/
-#    data/master_environmental_dataset.csv (auto-detected at startup)
-
-# 4. Validate dataset & run tests
-python scripts/validate_data.py
-pytest tests/ -q
-
-# 5. Run the Streamlit app
+python -m pip install -r requirements.txt
+python scripts\generate_synthetic_dataset.py
+python scripts\validate_data.py data\synthetic_environmental_dataset.csv
 streamlit run app.py
 ```
 
-The app opens at `http://localhost:8501`. If no official dataset is found, a
-clearly-labelled **synthetic fallback** (same schema, internally consistent
-physics) is generated so every feature works end-to-end.
+Open the local URL printed by Streamlit, usually `http://localhost:8501`. The synthetic file is generated locally and is sufficient for an offline demonstration once the dependencies are installed. To use another dataset, put a compatible CSV at `data/master_environmental_dataset.csv` or provide its path to the validator. The loader checks the official file first if it exists, then the synthetic fallback.
 
----
+The pinned runtime dependencies are in [requirements.txt](requirements.txt). No API key is needed for the core app. Optional live Gemini features require network access and a user-provided `GEMINI_API_KEY`; see [Data disclosure](DATA_DISCLOSURE.md).
 
-## Data
+### Gemini setup and use
 
-| File | Status |
-|---|---|
-| `data/master_environmental_dataset.csv` | the official hackathon dataset (59,926 × 109). **Drop it here** — it is auto-detected at startup |
-| `data/synthetic_environmental_dataset.csv` | synthetic fallback, regenerated with `python scripts/generate_synthetic_dataset.py` |
+1. Create an API key in [Google AI Studio](https://aistudio.google.com/apikey).
+2. Copy `.env.example` to `.env`, then set `GEMINI_API_KEY`. Optionally set
+   `GEMINI_MODEL` to a model enabled for your project.
+3. Export the values in your shell (or use a secrets manager) before launching
+   Streamlit. EcoPilot does not load `.env` files automatically.
 
-The loader resolves the documented column dictionary (7 families,
-identification → equivalents) against the actual header, so minor naming
-differences still resolve — and the Data & Methodology page reports exactly
-what matched.
+The default model in `ecopilot/ai.py` is `gemini-2.5-flash` (configurable via `GEMINI_MODEL`). Check Google's current [Gemini API pricing page](https://ai.google.dev/gemini-api/docs/pricing) and rate-limit documentation for project-level free-tier availability and limits. Free-tier prompts may be used by Google to improve its products, so do not submit confidential or personal information.
 
-**Policies that make the numbers defensible:**
+On **Smart Router**, enter a natural-language task and select **Analyze task
+with Gemini AI**. EcoPilot validates the returned task category, output length,
+priority profile, and requirements before applying suggestions to the
+deterministic router. The router's environmental recommendation and metrics
+remain dataset-backed calculations. Select **Explain recommendation with
+Gemini AI** for a narrative grounded in verified engine results, or **Run
+prompt via Gemini** for a live response from the connected Gemini model. The
+latter sends the entered prompt to Google; recommendations for other providers
+remain benchmark-only.
 
-- **Never impute.** A missing benchmark excludes a model from that task's
-  recommendations; a missing impact metric lowers the confidence score.
-- **Per-model latest snapshot.** The globally-latest date may be incomplete,
-  so each model is analysed at its own most recent snapshot.
-- **No double counting.** The dataset's carbon already includes each host's
-  grid intensity (CIF) — validated via a `carbon ≈ energy × CIF` cross-check —
-  and EcoPilot never multiplies by a grid factor again.
-- **Uncertainty is surfaced, not hidden.** The Std columns feed the
-  data-confidence badge and every projection's ± range.
+Without a key, or when Gemini times out, returns an error, or reaches quota,
+rule-based classification and deterministic routing remain available. The UI
+shows the AI failure. The API client uses Python's standard library, so no new
+dependency is required. Never commit `.env` or `.streamlit/secrets.toml`.
 
-### External data used (data disclosure)
+## Features
 
-None beyond the provided dataset. The synthetic fallback is generated by
-`scripts/generate_synthetic_dataset.py` (documented assumptions inside).
-Equivalence factors used for context (4.6 tCO₂e/car/yr, 1.0 tCO₂e per
-transatlantic flight) are indicative and labelled as such in the UI.
+- **Smart Router:** deterministic two-stage recommendation. It filters models that lack usable task benchmark data, fall below the quality threshold, lack positive impact data, or violate optional latency/impact constraints. It ranks remaining candidates under Green, Balanced, or Quality weights and shows eligibility and baselines.
+- **EcoExplorer:** compares benchmark quality and environmental impact, including Pareto and dominator views.
+- **EcoSimulator:** projects a workload using task mix, output lengths, and per-query dataset values. Results are modelled estimates, not metered organizational measurements.
+- **Adaptive EcoAgent:** demonstrates validation-gated escalation using prerecorded outcomes; it does not run a live autonomous agent.
+- **Prompt Assistant:** local text/token heuristics and prompt cleanup. Its token estimate is approximate and does not establish actual energy savings.
+- **Data & Methodology:** validation results, provenance, coverage, formulas, and limitations.
+- **Optional Gemini controls:** when deliberately invoked and configured, task analysis, recommendation explanation, and prompt execution call Google's Gemini API. The ranked model recommendation remains based on EcoPilot's deterministic engine; other providers' model recommendations are benchmark-only in this integration.
 
----
+## Dataset
 
-## How the decision engine works
+The app expects the 109-column schema documented in `ecopilot/schema.py`. The official CSV is not included in Git. Although one exists in the current working environment, its upstream source URL, terms, and redistribution permission are not documented here. Do not redistribute it until the organizer/provider supplies a verifiable source and license. See [data/README.md](data/README.md) for the clean-clone setup and [DATA_DISCLOSURE.md](DATA_DISCLOSURE.md) for data boundaries.
 
-```
-Stage 1 — Quality & feasibility filter
-    all models
-      -> drop models without the task's benchmark (never imputed)
-      -> drop models below the quality bar (share of best score, or floor)
-      -> drop models violating the latency constraint
-    eligible models
+Generate and validate synthetic data:
 
-Stage 2 — Preference ranking (configurable profile weights)
-    Green / Eco          impact 0.70 · quality 0.20 · latency 0.10
-    Balanced             impact 0.40 · quality 0.40 · latency 0.20
-    Quality / Intel.     impact 0.20 · quality 0.70 · latency 0.10
-    (impact is log-normalised; per-query impacts span an order of magnitude)
+```powershell
+python scripts\generate_synthetic_dataset.py
+python scripts\validate_data.py data\synthetic_environmental_dataset.csv
 ```
 
-Two baselines are always reported: the **strongest eligible model** (what
-could I save vs the best?) and **your current model** (what could I save vs
-my actual setup?).
+Synthetic values are generated from assumptions and are not observations about actual models or data centers. The official dataset's environmental values are described by the project as modelled estimates, not metered per-query measurements. EcoPilot does not impute missing benchmarks or impact values. Snapshot ages can differ because each model uses its latest available snapshot. Carbon already embeds grid intensity in the provided data and is not multiplied by CIF again.
 
-Full formulas: **Data & Methodology** page in the app.
+## Architecture
 
----
+```text
+CSV (official, if separately supplied; otherwise generated synthetic CSV)
+  -> ecopilot.data: resolve schema, normalize, validate, deduplicate, retain provenance
+  -> ecopilot.tasks: task taxonomy and keyword classifier
+  -> ecopilot.engine: quality/feasibility gates then deterministic weighted ranking
+  -> ecopilot.pareto / analytics / simulator: comparison and scenario calculations
+  -> Streamlit pages: router, explorer, simulator, agent demo, assistant, methodology
 
-## Project structure
-
-```
-app.py                        Streamlit entry (navigation + shared state)
-ecopilot/
-  schema.py       column dictionary registry (109 documented columns)
-  data.py         loading, validation, snapshots, provenance
-  tasks.py        task taxonomy + benchmark mapping + classifier
-  engine.py       two-stage decision engine, baselines, confidence
-  pareto.py       Pareto frontier + dominator analysis
-  simulator.py    workload-scale projections with traceable math
-  agent.py        constraint-based escalation demo (budgeted)
-  prompt_assistant.py  token/redundancy analysis utility
-  viz.py          Plotly helpers (one consistent style)
-  ui/             page renderers (home, router, explorer, …)
-scripts/
-  generate_synthetic_dataset.py   regenerate the fallback dataset
-  validate_data.py                CLI validation report
-tests/test_ecopilot.py            23 tests
+Optional user-triggered Gemini requests are isolated in ecopilot.ai and do not
+replace dataset-based environmental scoring or the DecisionEngine ranking.
 ```
 
-## Tech choices (deliberately boring, 24-hour-proof)
-
-Streamlit · Python · Pandas/NumPy · Plotly · pytest. No database, no
-microservices, no containers — the complexity budget went into the decision
-logic and the honesty of the numbers instead.
+See [ARCHITECTURE.md](ARCHITECTURE.md), [DATA_METHODOLOGY.md](DATA_METHODOLOGY.md), and [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+The repository contains a tracked [MIT License](LICENSE) for the project. The project team should confirm it has authority to apply that license to all included code. Dataset rights are separate and remain unverified.

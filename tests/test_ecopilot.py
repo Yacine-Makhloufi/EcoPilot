@@ -732,6 +732,214 @@ def test_router_example_dropdown_all_seven_choices_and_wording(data, engine):
     assert at.session_state["router_task_text_input"] == examples[0][0]
 
 
+def test_phase5_gemini_client_missing_key_timeout_error_invalid_and_success(engine, monkeypatch):
+    """Phase 5: verify Gemini client handles missing key, timeouts, HTTP errors,
+    invalid payloads, honest provider boundaries, and mocked success offline."""
+    import json
+    import urllib.error
+    from ecopilot import ai
+    from ecopilot.engine import confidence
+
+    # Force missing-key state regardless of host env or secrets.toml
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(ai, "get_gemini_api_key", lambda: None)
+
+    miss_ana = ai.analyze_task_with_gemini("Write unit tests in Python")
+    assert miss_ana.status == "missing_key"
+    assert miss_ana.task_key == "coding"
+    assert "GEMINI_API_KEY" in miss_ana.error_detail
+
+    rec = engine.recommend("coding", length="Medium", metric="carbon", profile="green")
+    assert rec.best is not None
+    conf = confidence(rec.best, rec, engine.data)
+    assert ai.explain_recommendation_with_gemini("Write unit tests", rec, conf).status == "missing_key"
+    assert ai.run_prompt_with_gemini("Write unit tests").status == "missing_key"
+
+    # Honest execution boundary checks
+    cap_openai = ai.execution_capability_for("o4-mini (high)", "OpenAI", api_configured=True)
+    assert not cap_openai.executable
+    assert "Benchmark-only" in cap_openai.provider_label
+    cap_gem_off = ai.execution_capability_for("Gemini 2.5 Pro (AI Studio)", "Google", api_configured=False)
+    assert not cap_gem_off.executable
+    cap_gem_on = ai.execution_capability_for("Gemini 2.5 Pro (AI Studio)", "Google", api_configured=True)
+    assert cap_gem_on.executable
+
+    # Timeout handling
+    def _timeout_post(url, headers, payload, timeout_s):
+        raise TimeoutError("timed out")
+
+    t_res = ai.analyze_task_with_gemini(
+        "Solve this integral: ∫ x^2 dx", api_key="secret-demo-key", http_post=_timeout_post
+    )
+    assert t_res.status == "timeout"
+    assert t_res.task_key == ai.classify_text("Solve this integral")[0]
+    assert "secret-demo-key" not in t_res.error_detail
+
+    # HTTP/network failures never leak API key
+    def _http_401(url, headers, payload, timeout_s):
+        return 401, '{"error": "unauthorized secret-demo-key"}'
+
+    e_res = ai.call_gemini("hi", api_key="secret-demo-key", http_post=_http_401)
+    assert e_res.status == "api_error"
+    assert "401" in e_res.error_detail
+    assert "secret-demo-key" not in e_res.error_detail
+
+    def _url_err(url, headers, payload, timeout_s):
+        raise urllib.error.URLError("connection failed with secret-demo-key")
+
+    u_res = ai.call_gemini("hi", api_key="secret-demo-key", http_post=_url_err)
+    assert u_res.status == "api_error"
+    assert "secret-demo-key" not in u_res.error_detail
+
+    # Invalid JSON / unexpected schema falls back deterministically
+    def _bad_json(url, headers, payload, timeout_s):
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": "{not json"}]}}]})
+
+    bad_res = ai.analyze_task_with_gemini("Write SQL query", api_key="k", http_post=_bad_json)
+    assert bad_res.status == "invalid_response"
+    assert bad_res.task_key == "coding"
+
+    def _bad_enum(url, headers, payload, timeout_s):
+        inner = {
+            "task_key": "unknown_category",
+            "recommended_length": "Medium",
+            "recommended_profile": "green",
+            "summary": "bad category",
+            "requirements": [],
+        }
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(inner)}]}}]})
+
+    enum_res = ai.analyze_task_with_gemini("Write SQL query", api_key="k", http_post=_bad_enum)
+    assert enum_res.status == "invalid_response"
+    assert enum_res.task_key == "coding"
+
+    def _oversized_requirements(url, headers, payload, timeout_s):
+        inner = {
+            "task_key": "coding",
+            "recommended_length": "Medium",
+            "recommended_profile": "green",
+            "summary": "Valid summary.",
+            "requirements": ["x" * 161],
+            "rationale": "Valid rationale.",
+        }
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(inner)}]}}]})
+
+    bounded_res = ai.analyze_task_with_gemini(
+        "Write SQL query", api_key="k", http_post=_oversized_requirements
+    )
+    assert bounded_res.status == "invalid_response"
+    assert bounded_res.task_key == "coding"
+
+    # Successful mocked Gemini analysis, explanation, and live execution
+    seen_headers = []
+
+    def _ok_post(url, headers, payload, timeout_s):
+        seen_headers.append((url, headers, payload))
+        prompt_sent = payload["contents"][0]["parts"][0]["text"]
+        if "Return ONLY a JSON object" in prompt_sent:
+            out = json.dumps({
+                "task_key": "math",
+                "recommended_length": "Long",
+                "recommended_profile": "balanced",
+                "summary": "Step-by-step symbolic integration.",
+                "requirements": ["Show intermediate steps", "Exact math"],
+                "rationale": "Requires competition-level symbolic mathematics.",
+            })
+        elif "Verified DecisionEngine facts" in prompt_sent:
+            assert rec.best.model in prompt_sent
+            out = f"Selected {rec.best.model} under the active profile weights."
+        else:
+            out = "Live Gemini output: ∫ x·e^x dx = (x - 1)e^x + C"
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": out}]}}]})
+
+    ok_ana = ai.analyze_task_with_gemini("Integrate x*e^x", api_key="demo-hdr-key", http_post=_ok_post)
+    assert ok_ana.status == "ok"
+    assert ok_ana.task_key == "math"
+    assert ok_ana.recommended_length == "Long"
+    assert ok_ana.recommended_profile == "balanced"
+    assert len(ok_ana.requirements) == 2
+    assert "demo-hdr-key" not in seen_headers[0][0]
+    assert seen_headers[0][1]["x-goog-api-key"] == "demo-hdr-key"
+
+    ok_exp = ai.explain_recommendation_with_gemini("Integrate x*e^x", rec, conf, api_key="demo-hdr-key", http_post=_ok_post)
+    assert ok_exp.status == "ok"
+    assert rec.best.model in ok_exp.text
+
+    ok_run = ai.run_prompt_with_gemini("Integrate x*e^x", api_key="demo-hdr-key", http_post=_ok_post)
+    assert ok_run.status == "ok"
+    assert "(x - 1)e^x" in ok_run.text
+
+
+def test_router_phase5_ai_ui_missing_key_and_mocked_flow(engine, monkeypatch):
+    """Phase 5 Streamlit AppTest: AI controls degrade cleanly without key and work
+    end-to-end with mocked Gemini REST responses while preserving DecisionEngine."""
+    import json
+    from streamlit.testing.v1 import AppTest
+    from ecopilot import ai
+
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+
+    # 1. Missing API key shows clean warnings without crashing or breaking routing
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(ai, "get_gemini_api_key", lambda: None)
+
+    at = AppTest.from_file(str(app_path), default_timeout=60).run()
+    assert not at.exception
+    assert len(at.success) == 1
+
+    [b for b in at.button if "Analyze task with Gemini AI" in b.label][0].click().run()
+    assert not at.exception
+    assert any("GEMINI_API_KEY" in w.value for w in at.warning)
+    assert len(at.success) == 1
+
+    [b for b in at.button if "Explain recommendation with Gemini AI" in b.label][0].click().run()
+    assert not at.exception
+    assert len(at.warning) >= 1
+
+    # 2. Mocked configured API key runs analysis -> updates DecisionEngine -> explains -> executes
+    monkeypatch.setattr(ai, "get_gemini_api_key", lambda: "mock-key-123")
+
+    def _mock_http_post(url, headers, payload, timeout_s):
+        prompt_sent = payload["contents"][0]["parts"][0]["text"]
+        if "Return ONLY a JSON object" in prompt_sent:
+            out = json.dumps({
+                "task_key": "math",
+                "recommended_length": "Long",
+                "recommended_profile": "balanced",
+                "summary": "Symbolic calculus derivation.",
+                "requirements": ["Show steps"],
+                "rationale": "Maps cleanly to mathematics benchmarks.",
+            })
+        elif "Verified DecisionEngine facts" in prompt_sent:
+            out = "Chosen by DecisionEngine balancing quality, environmental impact, and latency."
+        else:
+            out = "Mocked Gemini answer for calculus prompt."
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": out}]}}]})
+
+    monkeypatch.setattr(ai, "_default_http_post", _mock_http_post)
+
+    at_ok = AppTest.from_file(str(app_path), default_timeout=60).run()
+    assert not at_ok.exception
+    [b for b in at_ok.button if "Analyze task with Gemini AI" in b.label][0].click().run()
+    assert not at_ok.exception
+    assert len(at_ok.success) == 1
+
+    expected_math = engine.recommend(
+        "math", length="Long", metric="carbon", profile="balanced", threshold_ratio=0.9
+    )
+    assert expected_math.best is not None
+    assert expected_math.best.model in "\n".join(s.value for s in at_ok.success)
+    assert "Symbolic calculus derivation." in "\n".join(m.value for m in at_ok.markdown)
+
+    [b for b in at_ok.button if "Explain recommendation with Gemini AI" in b.label][0].click().run()
+    assert not at_ok.exception
+    assert any("Chosen by DecisionEngine" in i.value for i in at_ok.info)
+
+    [b for b in at_ok.button if "Run prompt via Gemini" in b.label][0].click().run()
+    assert not at_ok.exception
+    assert "Mocked Gemini answer for calculus prompt." in "\n".join(m.value for m in at_ok.markdown)
+
+
 # ---------------------------------------------------------------- simulator
 
 

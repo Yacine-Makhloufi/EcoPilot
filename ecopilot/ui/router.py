@@ -26,7 +26,7 @@ from ..engine import (
 )
 from ..pareto import pareto_mask
 from ..tasks import TASKS, TASK_ORDER, classify_text
-from .. import viz
+from .. import ai, viz
 from .components import (
     confidence_card,
     data_banner,
@@ -144,6 +144,21 @@ def _on_task_text_edit() -> None:
     )
 
 
+def _on_ai_analyze_click() -> None:
+    """Analyze the current natural-language prompt via Gemini before widgets render."""
+    prompt_txt = st.session_state.get("router_task_text_input", "")
+    res = ai.analyze_task_with_gemini(prompt_txt)
+    st.session_state["router_ai_analysis"] = {
+        "prompt": prompt_txt,
+        "result": res,
+    }
+    if res.status == "ok":
+        st.session_state["router_profile_radio"] = res.recommended_profile
+        st.session_state["router_length_select"] = res.recommended_length
+    st.session_state.pop("router_ai_explain", None)
+    st.session_state.pop("router_ai_run", None)
+
+
 def _reset_optional_constraints() -> None:
     for k in ("r_use_ttft", "r_use_floor", "r_use_budget", "r_use_cw"):
         st.session_state[k] = False
@@ -203,6 +218,13 @@ def render() -> None:
         )
     if "router_preset_select" not in st.session_state:
         st.session_state["router_preset_select"] = "(custom input)"
+    if "router_profile_radio" not in st.session_state:
+        st.session_state["router_profile_radio"] = "green"
+    if "router_length_select" not in st.session_state:
+        st.session_state["router_length_select"] = "Medium"
+
+    api_configured = bool(ai.get_gemini_api_key())
+    rt_gemini_model = ai.configured_gemini_model()
 
     with st.container(border=True):
         col_in, col_cfg = st.columns([3, 2])
@@ -240,8 +262,64 @@ def render() -> None:
             )
             st.session_state["router_task_text"] = task_text
 
+            ai_btn_col, ai_stat_col = st.columns([2, 3])
+            with ai_btn_col:
+                st.button(
+                    "✨ Analyze task with Gemini AI",
+                    key="router_ai_analyze_btn",
+                    width="stretch",
+                    on_click=_on_ai_analyze_click,
+                )
+            with ai_stat_col:
+                if api_configured:
+                    st.caption(f"Gemini connected (`{rt_gemini_model}`)")
+                else:
+                    st.caption(
+                        "Rule-based classifier active — set `GEMINI_API_KEY` to enable live Gemini analysis."
+                    )
+
             clean_text = task_text.strip()
             detected_key, det_conf = classify_text(task_text)
+            ai_cached = st.session_state.get("router_ai_analysis")
+            ai_res: ai.AIAnalysisResult | None = None
+            if isinstance(ai_cached, dict) and ai_cached.get("prompt") == task_text:
+                cand_res = ai_cached.get("result")
+                if isinstance(cand_res, ai.AIAnalysisResult):
+                    ai_res = cand_res
+                    if ai_res.status == "ok":
+                        detected_key = ai_res.task_key
+
+            if ai_res is not None:
+                if ai_res.status == "ok":
+                    req_pills = " ".join(
+                        f"<span class='eco-pill' style='background:{PALETTE['emerald']}22;"
+                        f"color:{PALETTE['success']};border:1px solid {PALETTE['emerald']}55;"
+                        f"margin-right:0.3rem;'>{html.escape(r)}</span>"
+                        for r in ai_res.requirements
+                    )
+                    st.markdown(
+                        f"""
+                        <div class="eco-card" style="margin:0.35rem 0 0.55rem; padding:0.75rem 0.9rem;">
+                          <div style="font-size:0.8rem; font-weight:700; color:{PALETTE['success']};">
+                            GEMINI AI TASK ANALYSIS ({html.escape(ai_res.model_used)})
+                          </div>
+                          <div style="color:{PALETTE['text_primary']}; font-size:0.88rem; margin-top:0.25rem;">
+                            {html.escape(ai_res.summary)}
+                          </div>
+                          {f'<div style="margin-top:0.4rem;">{req_pills}</div>' if req_pills else ''}
+                          <div style="color:{PALETTE['text_secondary']}; font-size:0.8rem; margin-top:0.35rem;">
+                            Suggested: <b>{html.escape(TASKS[ai_res.task_key].label)}</b> ·
+                            {html.escape(ai_res.recommended_length)} output ·
+                            {html.escape(PRIORITY_PROFILES[ai_res.recommended_profile]['label'])}
+                            {f' — {html.escape(ai_res.rationale)}' if ai_res.rationale else ''}
+                          </div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.warning(ai_res.error_detail)
+
             override = st.selectbox(
                 "Task type",
                 TASK_ORDER,
@@ -258,6 +336,8 @@ def render() -> None:
                 )
             elif override != detected_key:
                 st.caption(f"Manual override: **{task.label}** (auto-detected: {TASKS[detected_key].label})")
+            elif ai_res is not None and ai_res.status == "ok":
+                st.caption(f"AI-classified: **{task.label}** (Gemini `{ai_res.model_used}`)")
             elif det_conf:
                 st.caption(f"Auto-classified: **{task.label}** ({det_conf:.0%} keyword match)")
             else:
@@ -283,13 +363,14 @@ def render() -> None:
             profile = st.radio(
                 "Priority profile",
                 list(PRIORITY_PROFILES),
+                key="router_profile_radio",
                 format_func=lambda p: PRIORITY_PROFILES[p]["label"],
                 horizontal=False,
             )
             length = st.selectbox(
                 "Expected output length",
                 LENGTH_ORDER,
-                index=1,
+                key="router_length_select",
                 format_func=lambda l: f"{l} ({LENGTH_TOKENS.get(l, '?')} tokens)",
                 help="Dataset measurements correspond to fixed output token buckets.",
             )
@@ -485,6 +566,13 @@ def render() -> None:
         )
 
     _render_pricing_disclosure()
+    _render_ai_execution_panel(
+        task_text=task_text,
+        rec=rec,
+        conf=conf,
+        api_configured=api_configured,
+        runtime_model=rt_gemini_model,
+    )
 
     # ------------------------------------------------------------------ F. Scale in EcoSimulator CTA
     with st.container(border=True):
@@ -814,6 +902,102 @@ def _render_pricing_disclosure() -> None:
         "All trade-offs strictly compare quality, latency (TTFT), and environmental costs "
         "(carbon gCO₂e, energy Wh, water mL)."
     )
+
+
+def _render_ai_execution_panel(
+    *,
+    task_text: str,
+    rec: Recommendation,
+    conf: dict,
+    api_configured: bool,
+    runtime_model: str,
+) -> None:
+    """Honest provider boundary + optional grounded AI explanation & live Gemini run."""
+    best = rec.best
+    if best is None:
+        return
+
+    cap = ai.execution_capability_for(
+        best.model,
+        best.company,
+        api_configured=api_configured,
+        runtime_model=runtime_model,
+    )
+    badge_col = PALETTE["success"] if cap.executable else PALETTE["info"]
+    with st.container(border=True):
+        st.markdown(
+            f"""
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+              <span style="font-weight:700; color:{PALETTE['text_primary']}; font-size:0.95rem;">
+                Live AI Execution &amp; Provider Scope
+              </span>
+              <span class="eco-pill" style="background:{badge_col}22; color:{badge_col}; border:1px solid {badge_col}55;">
+                {html.escape(cap.provider_label)}
+              </span>
+            </div>
+            <p style="color:{PALETTE['text_secondary']}; font-size:0.84rem; margin:0.45rem 0 0.7rem;">
+              {html.escape(cap.message)}
+            </p>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        btn_exp, btn_run = st.columns(2)
+        exp_sig = (task_text, best.model, rec.metric, rec.profile, rec.length)
+        with btn_exp:
+            if st.button(
+                "🧠 Explain recommendation with Gemini AI",
+                key="router_ai_explain_btn",
+                width="stretch",
+            ):
+                st.session_state["router_ai_explain"] = {
+                    "sig": exp_sig,
+                    "result": ai.explain_recommendation_with_gemini(task_text, rec, conf),
+                }
+        with btn_run:
+            if st.button(
+                f"▶ Run prompt via Gemini ({runtime_model})",
+                key="router_ai_run_btn",
+                width="stretch",
+            ):
+                st.session_state["router_ai_run"] = {
+                    "prompt": task_text,
+                    "result": ai.run_prompt_with_gemini(task_text),
+                }
+
+        exp_cached = st.session_state.get("router_ai_explain")
+        if isinstance(exp_cached, dict) and exp_cached.get("sig") == exp_sig:
+            eres = exp_cached.get("result")
+            if isinstance(eres, ai.AITextResult):
+                if eres.status == "ok":
+                    st.info(
+                        f"**Gemini explanation ({eres.model_used}, grounded in DecisionEngine):** {eres.text}"
+                    )
+                else:
+                    st.warning(eres.error_detail)
+
+        run_cached = st.session_state.get("router_ai_run")
+        if isinstance(run_cached, dict) and run_cached.get("prompt") == task_text:
+            rres = run_cached.get("result")
+            if isinstance(rres, ai.AITextResult):
+                if rres.status == "ok":
+                    if not cap.executable:
+                        st.caption(
+                            f"Executed via Google Gemini (`{rres.model_used}`). Recommended benchmark model "
+                            f"**{best.model}** ({best.company}) is benchmark-only because its provider API is not connected."
+                        )
+                    st.markdown(
+                        f"""
+                        <div class="eco-card" style="margin-top:0.35rem;">
+                          <div class="eco-tile-label">Live response from {html.escape(rres.model_used)}</div>
+                          <div style="color:{PALETTE['text_primary']}; font-size:0.88rem; margin-top:0.4rem; white-space:pre-wrap;">
+{html.escape(rres.text)}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.warning(rres.error_detail)
 
 
 def _render_applied_constraints(rec: Recommendation) -> None:
