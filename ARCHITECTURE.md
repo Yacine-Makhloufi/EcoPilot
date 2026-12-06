@@ -34,6 +34,10 @@ The router's deterministic recommendation code runs in `DecisionEngine.recommend
 
 `app.py` sets page configuration, injects the visual theme, obtains shared data, and declares seven Streamlit pages. Page renderers live in `ecopilot/ui/`. Data status is exposed in the sidebar. The application is a single-process local Streamlit app with no database or service backend.
 
+## State and persistence boundaries
+
+`ecopilot.ui.state` caches `EcoData` and `DecisionEngine` with `st.cache_resource`; widget selections and selected demo state use Streamlit session state. The reviewed application modules read the CSV and calculate in memory. The synthetic generator is the explicit path that writes a dataset CSV. Optional Gemini requests are the external data path described above. No application database, user account store, or prompt-to-disk feature appears in this repository; hosting and Streamlit/browser operational logs are deployment-specific and were not audited.
+
 ## Reproducibility and limits
 
 Python dependencies are pinned in `requirements.txt`. The synthetic dataset can be regenerated with `scripts/generate_synthetic_dataset.py`; random seeds and assumptions are defined in that script. The official dataset is ignored by Git and currently lacks a documented upstream license/handoff procedure. Full input and interpretation limitations are in [DATA_METHODOLOGY.md](DATA_METHODOLOGY.md) and [DATA_DISCLOSURE.md](DATA_DISCLOSURE.md).

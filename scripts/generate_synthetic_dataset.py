@@ -368,10 +368,10 @@ def build_rows() -> list[dict]:
                 row["First AnswerToken (s)"] = round(ttft, 4)
                 row["MedianFirst Chunk (s)"] = round(ttft * rng.uniform(0.93, 1.0), 4)
                 for p, mult in (("P5", 0.55), ("P25", 0.78), ("P75", 1.35), ("P95", 2.1)):
-                    row[f"{p} First Chunk (s)"] = round(ttft * mult * rng.uniform(0.97, 1.03), 4)
+                    row[f"{p}First Chunk (s)"] = round(ttft * mult * rng.uniform(0.97, 1.03), 4)
                 row["MedianTokens/s"] = round(tps, 4)
                 for p, mult in (("P5", 0.6), ("P25", 0.82), ("P75", 1.25), ("P95", 1.7)):
-                    row[f"{p} Tokens/s"] = round(tps * mult * rng.uniform(0.98, 1.02), 4)
+                    row[f"{p}Tokens/s"] = round(tps * mult * rng.uniform(0.98, 1.02), 4)
                 # infrastructure (constant per host, per the dictionary)
                 row["GPUs Power Draw"] = gpu_kw
                 row["Non-GPUs Power Draw"] = non_kw

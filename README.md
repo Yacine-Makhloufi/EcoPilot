@@ -29,7 +29,7 @@ The pinned runtime dependencies are in [requirements.txt](requirements.txt). No 
 3. Export the values in your shell (or use a secrets manager) before launching
    Streamlit. EcoPilot does not load `.env` files automatically.
 
-The default model in `ecopilot/ai.py` is `gemini-2.5-flash` (configurable via `GEMINI_MODEL`). Check Google's current [Gemini API pricing page](https://ai.google.dev/gemini-api/docs/pricing) and rate-limit documentation for project-level free-tier availability and limits. Free-tier prompts may be used by Google to improve its products, so do not submit confidential or personal information.
+The default model in `ecopilot/ai.py` is `gemini-3.5-flash` (configurable via `GEMINI_MODEL`). Check Google's current [Gemini API pricing page](https://ai.google.dev/gemini-api/docs/pricing) and rate-limit documentation for project-level availability and limits. Review Google's current data-use terms before sending prompts; do not submit confidential or personal information.
 
 On **Smart Router**, enter a natural-language task and select **Analyze task
 with Gemini AI**. EcoPilot validates the returned task category, output length,
