@@ -118,12 +118,29 @@ def _metric_value_for(cand: Candidate, metric: str) -> float:
     }[metric]
 
 
-def _select_preset(prompt_text: str) -> None:
+def _apply_prompt_selection(prompt_text: str) -> None:
+    """Callback-safe helper: update prompt text and preset select before widgets render."""
     st.session_state["router_task_text_input"] = prompt_text
     st.session_state["router_task_text"] = prompt_text
-    st.session_state["_router_last_preset"] = prompt_text
     st.session_state["router_preset_select"] = (
         prompt_text if prompt_text in EXAMPLES else "(custom input)"
+    )
+
+
+def _on_preset_dropdown_change() -> None:
+    """Sync text area when the user picks an option in the example dropdown."""
+    chosen = st.session_state.get("router_preset_select", "(custom input)")
+    if chosen != "(custom input)":
+        st.session_state["router_task_text_input"] = chosen
+        st.session_state["router_task_text"] = chosen
+
+
+def _on_task_text_edit() -> None:
+    """Sync stored task text and preset dropdown when user edits the text area."""
+    val = st.session_state.get("router_task_text_input", "")
+    st.session_state["router_task_text"] = val
+    st.session_state["router_preset_select"] = (
+        val if val in EXAMPLES else "(custom input)"
     )
 
 
@@ -143,23 +160,23 @@ def _render_hero_overview() -> None:
             </span>
           </div>
           <p style="color:{PALETTE['text_primary']}; font-size:1.05rem; font-weight:600; margin:0.55rem 0 0.15rem;">
-            Route every AI prompt to the lowest-footprint model that still meets your quality and speed targets.
+            Select the highest-ranked eligible AI model under your active profile — weighting environmental impact, quality, and latency.
           </p>
           <p style="color:{PALETTE['text_secondary']}; font-size:0.88rem; margin:0;">
-            Backed strictly by <code>DecisionEngine</code> — measured benchmarks and environmental telemetry, never imputed and without fabricated USD pricing.
+            Backed strictly by <code>DecisionEngine</code>: Stage 1 filters out models below your quality, speed, or budget rules, and Stage 2 picks the top-scoring eligible candidate under your chosen weights (never imputed, without fabricated USD pricing).
           </p>
           <div class="eco-pillar-grid">
             <div class="eco-pillar">
-              <div class="eco-pillar-title">1 · Quality &amp; Latency Gate (Stage 1)</div>
-              <div class="eco-pillar-body">Enforces task benchmark coverage, quality bar, optional TTFT cap, and environmental budget before ranking.</div>
+              <div class="eco-pillar-title">1 · Quality &amp; Constraint Gate (Stage 1)</div>
+              <div class="eco-pillar-body">Requires published task benchmark scores and enforces your quality bar, optional TTFT latency cap, and environmental budget before ranking.</div>
             </div>
             <div class="eco-pillar">
-              <div class="eco-pillar-title">2 · Footprint Optimisation (Stage 2)</div>
-              <div class="eco-pillar-body">Ranks eligible models using log-normalised impact (CO₂e, Wh, or Water), quality, and latency weights.</div>
+              <div class="eco-pillar-title">2 · Weighted Ranking (Stage 2)</div>
+              <div class="eco-pillar-body">Ranks every eligible model using your active profile weights across environmental impact (CO₂e, Wh, or Water), quality, and latency.</div>
             </div>
             <div class="eco-pillar">
-              <div class="eco-pillar-title">3 · Verified Savings &amp; Scale</div>
-              <div class="eco-pillar-body">Quantifies savings against the strongest eligible option or your current baseline, ready to scale in EcoSimulator.</div>
+              <div class="eco-pillar-title">3 · Audited Trade-Offs &amp; Fleet Scale</div>
+              <div class="eco-pillar-body">Compares the winning candidate against alternatives and baselines, then hands off directly to EcoSimulator for fleet projections.</div>
             </div>
           </div>
         </div>
@@ -184,6 +201,8 @@ def render() -> None:
         st.session_state["router_task_text_input"] = st.session_state.get(
             "router_task_text", st.session_state.get("task_text", default_example)
         )
+    if "router_preset_select" not in st.session_state:
+        st.session_state["router_preset_select"] = "(custom input)"
 
     with st.container(border=True):
         col_in, col_cfg = st.columns([3, 2])
@@ -195,23 +214,27 @@ def render() -> None:
                 for offset in (0, 1):
                     idx = row_start + offset
                     qp_label, qp_prompt = QUICK_PRESETS[idx]
-                    if qp_cols[offset].button(qp_label, key=f"r_qp_{idx}", width="stretch"):
-                        _select_preset(qp_prompt)
+                    qp_cols[offset].button(
+                        qp_label,
+                        key=f"r_qp_{idx}",
+                        width="stretch",
+                        on_click=_apply_prompt_selection,
+                        args=(qp_prompt,),
+                    )
 
-            preset = st.selectbox(
+            st.selectbox(
                 "Load example prompt (optional)",
                 ["(custom input)"] + list(EXAMPLES),
-                index=0,
                 key="router_preset_select",
+                on_change=_on_preset_dropdown_change,
                 help="Pick any sample task prompt across all seven EcoPilot task families.",
             )
-            if preset != "(custom input)" and st.session_state.get("_router_last_preset") != preset:
-                _select_preset(preset)
 
             task_text = st.text_area(
                 "Your task (classified automatically — you can override)",
                 height=105,
                 key="router_task_text_input",
+                on_change=_on_task_text_edit,
                 placeholder="Paste or describe your AI task (e.g. 'Debug a failing pytest fixture' or 'Summarise a 30-page contract')…",
                 help="Describe the request to classify it into an EcoPilot task family.",
             )
@@ -336,10 +359,12 @@ def render() -> None:
             )
 
         has_opt_constraints = bool(use_ttft or use_floor or use_budget or use_custom_w)
-        p_left, p_mid, p_right = st.columns([2, 2, 3])
+        p_left, p_right = st.columns([5, 2])
         with p_left:
-            st.button("⚡ Evaluate & route", type="primary", width="stretch", key="router_eval_btn")
-        with p_mid:
+            st.caption(
+                "🔄 **Live evaluation active** — recommendations update automatically whenever you change your task, profile, or constraints."
+            )
+        with p_right:
             st.button(
                 "↺ Reset constraints",
                 on_click=_reset_optional_constraints,
@@ -347,8 +372,6 @@ def render() -> None:
                 disabled=not has_opt_constraints,
                 key="router_reset_constraints_btn",
             )
-        with p_right:
-            st.caption("Recommendations update automatically whenever inputs or constraints change.")
 
     st.divider()
 

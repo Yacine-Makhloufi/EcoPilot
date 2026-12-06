@@ -670,6 +670,68 @@ def test_router_landing_polish_presets_empty_input_recovery_and_equivalence(data
     assert len(at.success) == 1
 
 
+def test_router_example_dropdown_all_seven_choices_and_wording(data, engine):
+    """Audit remediation regression test: all 7 dropdown choices must work via
+    AppTest without StreamlitWidgetAlreadyInstantiatedError, hero wording must
+    accurately describe weighted ranking, and no decorative Evaluate button exists."""
+    from streamlit.testing.v1 import AppTest
+    from ecopilot.ui import router as router_ui
+
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=60).run()
+    assert not at.exception
+
+    # Hero framing must describe weighted ranking without unconditional lowest-footprint claims
+    md_all = "\n".join(m.value for m in at.markdown)
+    assert "lowest-footprint model" not in md_all.lower()
+    assert "highest-ranked eligible" in md_all.lower()
+    assert "weighting environmental impact, quality, and latency" in md_all.lower()
+
+    # Evaluate & route decorative button must not exist; reactive live evaluation cue must
+    assert not any("Evaluate & route" in b.label for b in at.button)
+    assert any("Live evaluation active" in c.value for c in at.caption)
+
+    # All 7 example dropdown options must update text area & route cleanly without widget state errors
+    examples = list(router_ui.EXAMPLES.items())
+    assert len(examples) == 7
+    for prompt_text, expected_task_key in examples:
+        sb = [s for s in at.selectbox if s.label == "Load example prompt (optional)"][0]
+        sb.set_value(prompt_text).run()
+        assert not at.exception, f"Dropdown failed on {expected_task_key}: {at.exception}"
+        assert at.session_state["router_task_text_input"] == prompt_text
+        assert at.session_state["router_task_text"] == prompt_text
+        expected = engine.recommend(
+            expected_task_key,
+            length="Medium",
+            metric="carbon",
+            profile="green",
+            threshold_ratio=0.9,
+        )
+        assert expected.best is not None
+        assert expected.best.model in "\n".join(s.value for s in at.success)
+
+    # Switching back repeatedly after custom edit, empty text, and quick preset works cleanly
+    ta = [t for t in at.text_area if t.key == "router_task_text_input"][0]
+    ta.set_value("custom unrecognised request").run()
+    assert not at.exception
+    assert at.session_state["router_preset_select"] == "(custom input)"
+
+    sb = [s for s in at.selectbox if s.label == "Load example prompt (optional)"][0]
+    sb.set_value(examples[0][0]).run()
+    assert not at.exception
+    assert at.session_state["router_task_text_input"] == examples[0][0]
+
+    ta = [t for t in at.text_area if t.key == "router_task_text_input"][0]
+    ta.set_value("   ").run()
+    assert not at.exception
+    assert any("Prompt input is blank" in i.value for i in at.info)
+
+    coding_btn = [b for b in at.button if "Coding" in b.label][0]
+    coding_btn.click().run()
+    assert not at.exception
+    assert at.session_state["router_task_text_input"] == examples[0][0]
+
+
 # ---------------------------------------------------------------- simulator
 
 

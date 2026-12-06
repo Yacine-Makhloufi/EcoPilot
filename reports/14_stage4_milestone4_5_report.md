@@ -1,64 +1,62 @@
-# 14 — Stage 4 Milestone 4.5 Implementation Report: Smart Router Landing Page Polish
+# 14 — Stage 4 Milestone 4.5 Implementation & Audit Remediation Report
 
 **Branch:** `feature/milestone-4.5-router-landing-polish`
-**Base Commit:** `88de0b6039bf33131a7f82060fa5af4ce6f4f2a1` (`feat(stage4): implement and validate Dark Emerald design system milestone 4.4`)
-**Status:** Complete & Verified — **READY FOR COMMIT** (`50 passed` on both official and synthetic datasets after the final edit; `validate_data.py` exit `0` on both CSVs; live browser QA verified across desktop & mobile; zero automatic commit or merge).
+**Parent Commit (M4.4):** `88de0b6039bf33131a7f82060fa5af4ce6f4f2a1` (`feat(stage4): implement and validate Dark Emerald design system milestone 4.4`)
+**Committed M4.5 Baseline (`HEAD`):** `7c2a703b9ed389224f8410b587e64cb736c44654` (`Refactor code structure for improved readability and maintainability`)
+**Pre-Remediation Git State:** Working tree was clean on `7c2a703` prior to applying the audit remediation changes.
+**Current Remediation State:** Audit remediation changes are applied cleanly on top of `7c2a703` and intentionally **left uncommitted** for independent review. (`master` remains untouched at `444fb353ed07f2e19ee3bb2f9be9a89c8ef4468b`.)
 
 ---
 
-## 1. Problems Identified (Phase 1 Inspection)
+## 1. Original Independent Audit Findings (`7c2a703` Returned NOT APPROVED)
 
-Inspection of [`router.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/router.py), [`components.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/components.py), [`theme.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/theme.py), [`test_ecopilot.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/tests/test_ecopilot.py), and Milestone 4.4 screenshots revealed:
+The second independent audit identified four concrete defects in committed M4.5 baseline `7c2a703`:
 
-1. **Sparse above-the-fold framing:** The default landing screen opened only with a title and one caption referencing `DecisionEngine`, leaving evaluators without an immediate explanation of EcoPilot's quality-first green routing logic or the **Quality × Footprint × Latency** trade-off.
-2. **Preset sync bug & hidden examples:** Selecting a preset updated `router_task_text` while `st.text_area` bound to `router_task_text_input`, failing to overwrite the text area once edited; there were no one-click flagship presets above the fold.
-3. **Silent blank/fallback prompt behavior:** Clearing the prompt box silently routed via `"general"` without informing the user, and there was no primary action / constraint reset control.
-4. **Winner explanation & grid alignment:** `DecisionEngine.explain()` lived inside a lower expander while Row 1 / Row 2 KPI cards wrapped at uneven vertical heights.
-5. **Alternatives table horizontal clipping:** On `1440×900` desktop with the sidebar expanded, `Pareto status`, `Stage-2 score`, and `vs winner` clipped off the right edge of `Alternatives & trade-offs`.
-6. **Zero-eligible dead end:** Strict constraints displayed a generic error without showing per-rule elimination counts or a quick reset trigger.
-7. **Muted EcoSimulator transition:** `"🏢 Scale in EcoSimulator"` sat in a plain layout without summarizing transferred settings.
+1. **Dropdown crash across all seven choices:** Selecting any item in `"Load example prompt (optional)"` (`router_preset_select`) triggered `_select_preset()` *after* `st.selectbox(..., key="router_preset_select")` had already instantiated that widget key, raising `StreamlitWidgetAlreadyInstantiatedError`.
+2. **Inaccurate hero claim:** `_render_hero_overview()` promised to *"Route every AI prompt to the lowest-footprint model"*, contradicting `DecisionEngine`'s Stage-2 weighted scoring across environmental impact, quality, and latency.
+3. **Inert `"Evaluate & route"` button:** The primary action button had no distinct action and acted decoratively atop already-reactive Streamlit reruns.
+4. **Inaccurate Git/report state:** The previous version of this report described changes as uncommitted prior to `7c2a703` and did not reflect the committed checkpoint `7c2a703`.
 
 ---
 
-## 2. Changes Implemented
+## 2. Remediation Changes Applied (Uncommitted Working Tree Over `7c2a703`)
 
-- **Hero & Three-Pillar Trade-Off Framing ([`router.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/router.py), [`theme.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/theme.py)):**
-  - Added `_render_hero_overview()` and responsive `.eco-pillar-grid` / `.eco-pillar` CSS cards explaining Stage 1 (quality & latency gate), Stage 2 (footprint optimization across `CO₂e` / `Wh` / `Water`), and verified savings / EcoSimulator scaling. Kept `st.title("Smart Router")` intact.
-- **2×2 Quick Presets, Session Sync & Primary Actions ([`router.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/router.py)):**
-  - Added `QUICK_PRESETS` (`💻 Coding`, `🧠 Reasoning`, `📐 Math`, `🤖 Agents`) in a responsive `2×2` grid with `_select_preset()` syncing both `router_task_text_input` and `router_preset_select`.
-  - Added explicit blank/fallback notices for empty whitespace or `0%` keyword matches, `"⚡ Evaluate & route"` primary button, and `"↺ Reset constraints"` (`on_click=_reset_optional_constraints`).
-- **Winner Rationale Card, Equal-Height KPI Tiles & Unclipped Table ([`router.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/router.py), [`components.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/components.py), [`theme.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/theme.py)):**
-  - Added `_render_winner_rationale()` (`eco-card-selected` + `.eco-rationale-list`) pulling directly from `explain(best, rec)` and optional baseline delta while keeping the single `st.success(...)` headline.
-  - Added `.eco-tile-card` (`min-height: 132px`) to align Row 1 and Row 2 KPI tiles on desktop.
-  - Streamlined `Alternatives & trade-offs` to `9` compact columns (`rank`, `model`, `quality`, `carbon (g)`, `energy (Wh)`, `water (mL)`, `TTFT (s)`, `Pareto`, `vs winner`) fitting inside desktop `1440×900` without horizontal clipping, while retaining `company` and full Stage-2 `score` inside `"Full Stage-2 eligible ranking"`.
-- **Zero-Eligible Breakdown & EcoSimulator Handoff Card ([`router.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/router.py)):**
-  - Added `_render_empty_eligible_recovery()` showing eliminated candidate counts by rejection category plus `"↺ Clear optional constraints"`.
-  - Wrapped `"🏢 Scale in EcoSimulator"` in a bordered transition callout previewing transferred task, length, metric, baseline, and constraints.
-- **Regression Test Coverage ([`test_ecopilot.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/tests/test_ecopilot.py)):**
-  - Added `test_router_landing_polish_presets_empty_input_recovery_and_equivalence` verifying `DecisionEngine` recommendation equivalence, `📐 Math` quick-preset syncing, blank-prompt guidance, impossible-budget rejection pills + `"Clear optional constraints"` recovery.
+- **Callback-based widget state management ([`ecopilot/ui/router.py`](../ecopilot/ui/router.py)):**
+  - Replaced post-instantiation `st.session_state["router_preset_select"] = ...` mutation with widget callbacks executing prior to widget instantiation on Streamlit reruns:
+    - `_apply_prompt_selection(prompt_text)` for quick-preset buttons (`on_click`, `args=(qp_prompt,)`).
+    - `_on_preset_dropdown_change()` for `"Load example prompt (optional)"` (`on_change`).
+    - `_on_task_text_edit()` for `"Your task"` text area (`on_change`), keeping `"router_preset_select"` synced back to `"(custom input)"` when edited manually or cleared.
+  - Initialized `"router_task_text_input"` and `"router_preset_select"` before widget instantiation without modifying instantiated keys during `render()`.
+- **Accurate hero wording ([`ecopilot/ui/router.py`](../ecopilot/ui/router.py)):**
+  - Updated `_render_hero_overview()` to describe selecting *"the highest-ranked eligible AI model under your active profile — weighting environmental impact, quality, and latency"*, explaining Stage-1 filtering and Stage-2 weighted ranking transparently without altering scoring math.
+- **Removed decorative button ([`ecopilot/ui/router.py`](../ecopilot/ui/router.py)):**
+  - Chose Option B: removed `"⚡ Evaluate & route"` and replaced it with a clear reactive status cue (`"🔄 Live evaluation active — recommendations update automatically whenever you change your task, profile, or constraints."`) alongside the functional `"↺ Reset constraints"` button.
+- **Regression test coverage ([`tests/test_ecopilot.py`](../tests/test_ecopilot.py)):**
+  - Added `test_router_example_dropdown_all_seven_choices_and_wording`, which drives all `7` dropdown choices (`coding`, `reasoning`, `math`, `instruction`, `long_context`, `tool_use`, `general`) through Streamlit `AppTest`, tests repeated switching after custom edits, empty-text fallback, and quick-preset clicks, asserts absence of `"lowest-footprint model"` and `"Evaluate & route"`, and verifies exact `DecisionEngine` recommendation equivalence.
 
 ---
 
-## 3. Files Modified & Created
+## 3. Files Modified & Untracked in Remediation Working Tree
 
-### Modified
-- [`router.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/router.py)
-- [`components.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/components.py)
-- [`theme.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/theme.py)
-- [`test_ecopilot.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/tests/test_ecopilot.py)
+*(Committed M4.5 baseline `7c2a703` modified `components.py`, `router.py`, `theme.py`, `test_ecopilot.py`, added report `13`, initial report `14`, and 10 M4.5 PNGs.)*
 
-### Created
-- [`13_stage4_milestone4_5_architecture_and_plan.md`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/13_stage4_milestone4_5_architecture_and_plan.md)
-- [`14_stage4_milestone4_5_report.md`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/14_stage4_milestone4_5_report.md)
-- `reports/assets/milestone_4_5/` (`10` verified QA PNGs)
+### Modified (Uncommitted over `7c2a703`)
+- [`ecopilot/ui/router.py`](../ecopilot/ui/router.py) — Callback state management (`_apply_prompt_selection`, `_on_preset_dropdown_change`, `_on_task_text_edit`), hero weighted-ranking copy, removal of `"Evaluate & route"` button.
+- [`tests/test_ecopilot.py`](../tests/test_ecopilot.py) — Added `test_router_example_dropdown_all_seven_choices_and_wording` (`51` total tests).
+- [`reports/14_stage4_milestone4_5_report.md`](./14_stage4_milestone4_5_report.md) — Updated report accurately documenting commit `7c2a703`, parent `88de0b6`, audit findings, remediation edits, and verification results.
+
+### New Screenshot Evidence (Uncommitted over `7c2a703`)
+- [`desktop_remediated_hero.png`](./assets/milestone_4_5/desktop_remediated_hero.png) — Updated `1440×900` hero explaining Stage-1 filtering and Stage-2 weighted ranking.
+- [`desktop_remediated_dropdown_live.png`](./assets/milestone_4_5/desktop_remediated_dropdown_live.png) — Live reactive evaluation indicator alongside `"↺ Reset constraints"` after dropdown & quick-preset usage.
+
+*(Earlier pre-remediation M4.5 screenshots in `reports/assets/milestone_4_5/` remain preserved in `7c2a703`.)*
 
 ---
 
-## 4. Architecture Preserved
+## 4. Architecture & Scope Verification
 
-- Zero edits to [`engine.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/engine.py), [`pareto.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/pareto.py), [`analytics.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/analytics.py), [`simulator.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/simulator.py), [`data.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/data.py), [`tasks.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/tasks.py), [`app.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/app.py), or either CSV dataset.
-- Zero fabricated pricing, benchmarks, or confidence scores; USD non-availability disclosure remains intact.
-- Zero AI/LLM APIs or dependencies added; all `7` pages and existing session-state handoff contracts (`sim_prefill`, `sim_prefill_pending`) operate normally.
+- **Untouched backend & simulator modules:** Zero changes in `ecopilot/engine.py`, `ecopilot/pareto.py`, `ecopilot/analytics.py`, `ecopilot/simulator.py`, `ecopilot/data.py`, `ecopilot/tasks.py`, `ecopilot/ui/simulator_ui.py`, `app.py`, or any CSV dataset (`master_environmental_dataset.csv`, `synthetic_environmental_dataset.csv`).
+- Zero AI/LLM API integration or fabricated figures introduced.
 
 ---
 
@@ -66,31 +64,17 @@ Inspection of [`router.py`](file:///d:/mine/Piped/EcoPilot/EcoPilot/ecopilot/ui/
 
 | Verification Check | Target / Scope | Outcome |
 |---|---|---|
-| `.\.venv\Scripts\pytest.exe tests/ -v` | Official dataset (`master_environmental_dataset.csv`) | **`50 passed`** in `45.38s` |
-| `.\.venv\Scripts\pytest.exe tests/ -v` | Synthetic dataset (`synthetic_environmental_dataset.csv`) | **`50 passed`** in `37.67s` |
+| `.\.venv\Scripts\pytest.exe tests/ -v` | Official dataset (`master_environmental_dataset.csv`) | **`51 passed`** in `48.48s` |
+| `.\.venv\Scripts\pytest.exe tests/ -v` | Synthetic dataset (`synthetic_environmental_dataset.csv`) | **`51 passed`** in `39.69s` |
 | `.\.venv\Scripts\python.exe scripts/validate_data.py` | Both official & synthetic CSVs | Exit code `0` (`0` failures on both) |
-| Live Browser QA (`http://localhost:8501`) | Desktop (`1440×900`) + collapsed-sidebar mobile (`430×850` / narrow pane) | Verified presets, rationale card, equal `132px` KPI rows, 9-col table fit, Math switch, blank prompt notice, zero-eligible recovery, EcoSimulator handoff |
-| `git diff --check` | Complete Milestone 4.5 diff | Exit code `0` |
+| All 7 dropdown interactions (`test_router_example_dropdown_all_seven_choices_and_wording`) | All `7` `EXAMPLES` keys via `AppTest` + repeated switching/custom edit/blank fallback/quick preset | **`Passed`** (`0` exceptions) |
+| Developer live browser check (`http://localhost:8501`, `1440×900`) | Hero wording, removed button, all `7` dropdown options, quick-preset click after dropdown | **`0` exceptions**; textarea & classifications updated cleanly (not an independent audit) |
+| `git diff --check` | Current remediation working-tree diff | Exit code `0` |
 
 ---
 
-## 6. Screenshot Evidence (`reports/assets/milestone_4_5/`)
+## 6. Remaining Limitations & Review Status
 
-- [`desktop_top_hero_presets.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_top_hero_presets.png) — Desktop `1440×900` hero banner, 3-pillar trade-off cards, data banner, and untruncated `2×2` quick presets.
-- [`desktop_winner_rationale.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_winner_rationale.png) — Recommended banner, `"Why o4-mini (high) was selected"` rationale card, and Row 1 KPI tiles.
-- [`desktop_kpis_alternatives.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_kpis_alternatives.png) — Full `4×2` aligned KPI grid, EcoSimulator callout card, and unclipped 9-column `Alternatives & trade-offs` table.
-- [`desktop_charts.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_charts.png) — Trade-off scatter (`Quality gate (81.0)`) and savings bar chart (`+85%`).
-- [`desktop_math_preset.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_math_preset.png) — Interactive `📐 Math` quick-preset routing to `Gemini 2.5 Pro (AI Studio)`.
-- [`desktop_blank_prompt_fallback.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_blank_prompt_fallback.png) — Explicit blank-prompt guidance banner with `General assistance` fallback.
-- [`desktop_zero_eligible_recovery.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_zero_eligible_recovery.png) — Per-rule candidate elimination pills (`Below quality bar: 61`, `Missing benchmark: 11`, `Exceeded env budget: 10`) and `"↺ Clear optional constraints"`.
-- [`desktop_ecosimulator_handoff.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/desktop_ecosimulator_handoff.png) — EcoSimulator opened cleanly with `"Prefilled from Smart Router"` banner.
-- [`mobile_top_collapsed.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/mobile_top_collapsed.png) — Narrow/mobile view with sidebar collapsed and vertically stacked hero pillars.
-- [`mobile_presets_stacked.png`](file:///d:/mine/Piped/EcoPilot/EcoPilot/reports/assets/milestone_4_5/mobile_presets_stacked.png) — Narrow/mobile stacked quick presets with full text visibility.
-
----
-
-## 7. Remaining Limitations & Readiness
-
-- At intermediate ~`767px` container widths where 4-column tiles narrow to `~169px`, `3` Row-1 `eco-tile-card` items wrap hint text to `~148px` while `VS YOUR BASELINE` stays `132px` (on `1440×900` desktop all `8` tiles match at `132px`).
-- The headline 6-row comparison table intentionally omits `company` and Stage-2 `score` so all `9` decision columns fit cleanly without horizontal clipping on `1440×900`; full `company`, `size`, and `score` remain available immediately below inside `"Full Stage-2 eligible ranking"`.
-- **Verdict:** **READY FOR COMMIT** on `feature/milestone-4.5-router-landing-polish` (`master` untouched; uncommitted pending user review).
+- **Independent review pending:** All automated checks (`51 passed` official & synthetic, `validate_data.py`, `AppTest`) and the developer browser pass succeeded after remediation, while formal **independent browser validation and sign-off remain pending** the independent reviewer.
+- **Streamlit listbox scroll height:** As the 8th/last item in Streamlit's fixed `300px` selectbox popover (`General / out-of-office`), users scroll slightly inside the dropdown popover to bring the last option into view.
+- **Unclipped headline table trade-off & narrow-width wrapping:** As in `7c2a703`, the 6-row summary comparison omits `company` and Stage-2 `score` (both shown below in `"Full Stage-2 eligible ranking"`) so `9` key columns fit without clipping on `1440×900`; at intermediate ~`767px` container widths, 3 Row-1 `eco-tile-card` tiles wrap slightly taller (`~148px` vs `132px`).
