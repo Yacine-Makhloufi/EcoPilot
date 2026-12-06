@@ -58,26 +58,43 @@ if data is not None:
         st.caption("Quality-constrained green routing. Missing data is never "
                    "imputed; every number carries its provenance.")
 
+    router_page = st.Page(router.render, title="Smart Router", icon="🧭",
+                          url_path="router", default=True)
+    home_page = st.Page(home.render, title="Home", icon="🏠", url_path="home")
+    explorer_page = st.Page(explorer.render, title="EcoExplorer", icon="🔭",
+                            url_path="explorer")
+    simulator_page = st.Page(simulator_ui.render, title="EcoSimulator", icon="🏢",
+                             url_path="simulator")
+    agent_page = st.Page(agent_ui.render, title="Adaptive EcoAgent", icon="🤖",
+                         url_path="agent")
+    assistant_page = st.Page(assistant_ui.render, title="Prompt Assistant", icon="✂️",
+                             url_path="assistant")
+    methodology_page = st.Page(methodology.render, title="Data & Methodology", icon="🔬",
+                               url_path="methodology")
+
+    st.session_state["_nav_pages"] = {
+        "router": router_page,
+        "home": home_page,
+        "explorer": explorer_page,
+        "simulator": simulator_page,
+        "agent": agent_page,
+        "assistant": assistant_page,
+        "methodology": methodology_page,
+    }
+
     pages = {
         "EcoPilot": [
-            st.Page(home.render, title="Home", icon="🏠", url_path="home",
-                    default=True),
-            st.Page(router.render, title="Smart Router", icon="🧭",
-                    url_path="router"),
-            st.Page(explorer.render, title="EcoExplorer", icon="🔭",
-                    url_path="explorer"),
+            router_page,
+            explorer_page,
+            home_page,
         ],
         "Scale & automation": [
-            st.Page(simulator_ui.render, title="EcoSimulator", icon="🏢",
-                    url_path="simulator"),
-            st.Page(agent_ui.render, title="Adaptive EcoAgent", icon="🤖",
-                    url_path="agent"),
+            simulator_page,
+            agent_page,
         ],
         "Utilities & trust": [
-            st.Page(assistant_ui.render, title="Prompt Assistant", icon="✂️",
-                    url_path="assistant"),
-            st.Page(methodology.render, title="Data & Methodology", icon="🔬",
-                    url_path="methodology"),
+            assistant_page,
+            methodology_page,
         ],
     }
     st.navigation(pages).run()

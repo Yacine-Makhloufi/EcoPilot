@@ -107,6 +107,11 @@ class Candidate:
     eligible: bool
     rejection_reasons: list[str] = field(default_factory=list)
     score: float = 0.0                # stage-2 preference score (higher=better)
+    hardware: str = ""
+    tps_median: float = float("nan")
+    carbon_std: float = float("nan")
+    energy_std: float = float("nan")
+    water_std: float = float("nan")
 
 
 @dataclass
@@ -122,6 +127,7 @@ class Recommendation:
     min_quality: float | None = None
     max_impact: float | None = None
     era_warnings: list[str] = field(default_factory=list)
+    weights_used: dict[str, float] = field(default_factory=dict)
 
     @property
     def task_label(self) -> str:
@@ -232,6 +238,11 @@ class DecisionEngine:
                 size=str(row.get("size", "")),
                 host=str(row.get("host", "")),
                 eligible=True,
+                hardware=str(row.get("hardware", "")),
+                tps_median=float(row.get("tps_median", np.nan)),
+                carbon_std=float(row.get("carbon_gco2e__combined__std", np.nan)),
+                energy_std=float(row.get("energy_wh__combined__std", np.nan)),
+                water_std=float(row.get("water_total_ml__combined__std", np.nan)),
             )
             candidates.append(cand)
 
@@ -290,6 +301,7 @@ class DecisionEngine:
             min_quality=min_quality,
             max_impact=max_impact,
             era_warnings=era_warnings,
+            weights_used=dict(weights),
         )
 
     def _rank(self, candidates: list[Candidate],

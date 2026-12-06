@@ -57,6 +57,56 @@ def render() -> None:
     )
     data_banner(data)
 
+    # Optional one-shot prefill from Smart Router (never overwrites subsequent user edits)
+    models = data.models()
+    prefill = st.session_state.get("sim_prefill")
+    if isinstance(prefill, dict):
+        sig = tuple(sorted((k, repr(v)) for k, v in prefill.items()))
+        if st.session_state.pop("sim_prefill_pending", False) or st.session_state.get("_sim_prefill_sig") != sig:
+            st.session_state["_sim_prefill_sig"] = sig
+            if prefill.get("metric") in ENV_METRICS:
+                st.session_state["sim_metric"] = prefill["metric"]
+            if prefill.get("profile") in PRIORITY_PROFILES:
+                st.session_state["sim_profile"] = prefill["profile"]
+            if prefill.get("current_model") in models:
+                st.session_state["sim_current_model"] = prefill["current_model"]
+            if prefill.get("max_ttft_s") is not None:
+                st.session_state["sim_use_ttft"] = True
+                st.session_state["sim_max_ttft"] = float(np.clip(prefill["max_ttft_s"], 0.5, 120.0))
+            if prefill.get("max_impact") is not None:
+                st.session_state["sim_use_budget"] = True
+                st.session_state["sim_max_imp"] = float(np.clip(prefill["max_impact"], 0.01, 1000.0))
+            t_key = prefill.get("task_key")
+            t_len = prefill.get("length")
+            if t_key in TASKS and t_len in LENGTH_ORDER:
+                st.session_state["sim_mix_df"] = pd.DataFrame([
+                    {
+                        "task": TASKS[k].label,
+                        "share %": 100 if k == t_key else 0,
+                        "output length": t_len if k == t_key else "Medium",
+                    }
+                    for k in TASK_ORDER
+                ])
+                st.session_state.pop("sim_mix_editor", None)
+
+    if isinstance(prefill, dict) and st.session_state.get("_sim_prefill_sig") is not None:
+        info_col, reset_col = st.columns([4, 1])
+        with info_col:
+            t_lbl = TASKS.get(prefill.get("task_key", "coding"), TASKS["coding"]).label
+            st.info(
+                f"Prefilled from Smart Router: **{t_lbl}** ({prefill.get('length', 'Medium')}) · "
+                f"Baseline: **{prefill.get('current_model', '—')}** · "
+                f"Recommended target: **{prefill.get('recommended_model', '—')}**.",
+                icon="🧭",
+            )
+        with reset_col:
+            if st.button("Reset mix", width="stretch"):
+                st.session_state.pop("sim_prefill", None)
+                st.session_state.pop("_sim_prefill_sig", None)
+                st.session_state.pop("sim_mix_df", None)
+                st.session_state.pop("sim_mix_editor", None)
+                st.rerun()
+
     with st.container(border=True):
         c1, c2 = st.columns([1, 2])
         with c1:
@@ -66,6 +116,7 @@ def render() -> None:
                 max_value=50_000_000,
                 value=10_000,
                 step=500,
+                key="sim_req_per_day",
                 help="Average daily request volume across all workload tasks.",
             )
             days_per_month = st.number_input(
@@ -74,6 +125,7 @@ def render() -> None:
                 max_value=31,
                 value=22,
                 step=1,
+                key="sim_days_per_month",
                 help="Use 22 for business days/month or 30 for continuous 24/7 services.",
             )
             monthly_vol = int(req_per_day) * int(days_per_month)
@@ -85,12 +137,14 @@ def render() -> None:
             metric = st.selectbox(
                 "Optimisation metric",
                 list(ENV_METRICS),
+                key="sim_metric",
                 format_func=lambda m: ENV_METRICS[m][1],
             )
             profile = st.selectbox(
                 "Priority profile",
                 list(PRIORITY_PROFILES),
                 index=0,
+                key="sim_profile",
                 format_func=lambda p: PRIORITY_PROFILES[p]["label"],
             )
 
@@ -99,11 +153,13 @@ def render() -> None:
             if intel is not None and intel.notna().any():
                 default_current = intel.idxmax()
             else:
-                default_current = data.models()[0]
+                default_current = models[0]
+            if "sim_current_model" not in st.session_state:
+                st.session_state["sim_current_model"] = default_current
             current_model = st.selectbox(
                 "Model you use today (everything routes to it)",
-                data.models(),
-                index=data.models().index(default_current),
+                models,
+                key="sim_current_model",
             )
             cons = st.slider("Conservative quality bar", 80, 100, 95, 1, format="%d%%") / 100.0
             aggr = st.slider("Aggressive quality bar", 50, 95, 85, 1, format="%d%%") / 100.0
@@ -127,16 +183,19 @@ def render() -> None:
                 "**Workload mix** — edit shares (%) and output lengths. "
                 "Shares are normalised automatically."
             )
-            mix_df = pd.DataFrame(
-                [{"task": TASKS[k].label, "share %": v[0], "output length": v[1]}
-                 for k, v in DEFAULT_MIX.items()]
-                + [{"task": TASKS[k].label, "share %": 0, "output length": "Medium"}
-                   for k in TASK_ORDER if k not in DEFAULT_MIX]
-            )
+            mix_df = st.session_state.get("sim_mix_df")
+            if mix_df is None:
+                mix_df = pd.DataFrame(
+                    [{"task": TASKS[k].label, "share %": v[0], "output length": v[1]}
+                     for k, v in DEFAULT_MIX.items()]
+                    + [{"task": TASKS[k].label, "share %": 0, "output length": "Medium"}
+                       for k in TASK_ORDER if k not in DEFAULT_MIX]
+                )
             edited = st.data_editor(
                 mix_df,
                 width="stretch",
                 hide_index=True,
+                key="sim_mix_editor",
                 column_config={
                     "task": st.column_config.TextColumn(disabled=True),
                     "share %": st.column_config.NumberColumn(min_value=0, max_value=100, step=5),

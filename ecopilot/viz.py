@@ -73,16 +73,94 @@ def pareto_scatter(df: pd.DataFrame, *, quality_col: str, impact_col: str,
 
 def savings_bars(labels: list[str], values: list[float | None],
                  metric_label: str, unit: str) -> go.Figure:
-    colors = [ACCENT if (v is not None and v >= 0) else ORANGE
-              for v in values]
-    text = [f"{v:+.0%}" if v is not None and pd.notna(v) else "n/a"
-            for v in values]
+    colors = [
+        ACCENT if (v is not None and pd.notna(v) and float(v) >= 0) else ORANGE
+        for v in values
+    ]
+    text = [
+        f"{float(v):+.0%}" if (v is not None and pd.notna(v)) else "n/a"
+        for v in values
+    ]
+    y_vals = [float(v) if (v is not None and pd.notna(v)) else 0.0 for v in values]
     fig = go.Figure(go.Bar(
-        x=labels, y=[v if v is not None and pd.notna(v) else 0 for v in values],
+        x=labels, y=y_vals,
         marker_color=colors, text=text, textposition="outside",
         hovertemplate="%{x}: %{text}<extra></extra>"))
     fig.update_yaxes(title=f"{metric_label} saving vs baseline ({unit} avoided)")
     fig.update_yaxes(tickformat=".0%")
+    return apply(fig)
+
+
+def router_tradeoff_scatter(
+    df: pd.DataFrame,
+    *,
+    winner: str | None,
+    quality_baseline: str | None,
+    current_model: str | None,
+    quality_floor: float | None,
+    max_impact: float | None,
+    impact_label: str,
+    impact_unit: str,
+    quality_label: str,
+) -> go.Figure:
+    """Trade-off scatter for Smart Router: eligible vs filtered models with gates."""
+    fig = go.Figure()
+    work = df.dropna(subset=["quality", "impact"]).copy()
+    work = work[work["impact"] > 0]
+    if work.empty:
+        return apply(fig)
+
+    highlights = {m for m in (winner, quality_baseline, current_model) if m}
+    rejected = work[(~work["eligible"]) & (~work.index.isin(highlights))]
+    other_elig = work[work["eligible"] & (~work.index.isin(highlights))]
+
+    if not rejected.empty:
+        fig.add_trace(go.Scatter(
+            x=rejected["impact"], y=rejected["quality"], mode="markers",
+            name="Filtered out (Stage 1)",
+            marker=dict(color=GREY, size=8, opacity=0.45, symbol="x"),
+            customdata=list(rejected.index),
+            hovertemplate="<b>%{customdata}</b> (rejected)<br>Quality %{y:.1f}<br>"
+                          f"%{{x:.3g}} {impact_unit}<extra></extra>"))
+
+    if not other_elig.empty:
+        fig.add_trace(go.Scatter(
+            x=other_elig["impact"], y=other_elig["quality"], mode="markers",
+            name="Eligible alternatives",
+            marker=dict(color="#6ee7b7", size=10, opacity=0.85, line=dict(width=1, color=ACCENT)),
+            customdata=list(other_elig.index),
+            hovertemplate="<b>%{customdata}</b><br>Quality %{y:.1f}<br>"
+                          f"%{{x:.3g}} {impact_unit}<extra></extra>"))
+
+    for model_name, label, color, symbol, size in (
+        (current_model, "Your baseline", ORANGE, "diamond", 13),
+        (quality_baseline, "Strongest eligible", BLUE, "square", 13),
+        (winner, "Recommended", ACCENT, "star", 16),
+    ):
+        if model_name and model_name in work.index:
+            r = work.loc[model_name]
+            fig.add_trace(go.Scatter(
+                x=[r["impact"]], y=[r["quality"]], mode="markers",
+                name=f"{label}: {model_name}",
+                marker=dict(color=color, size=size, symbol=symbol, line=dict(width=1, color="white")),
+                hovertemplate=f"<b>{model_name}</b> ({label})<br>Quality %{{y:.1f}}<br>"
+                              f"%{{x:.3g}} {impact_unit}<extra></extra>"))
+
+    if quality_floor is not None and pd.notna(quality_floor):
+        fig.add_hline(
+            y=float(quality_floor), line_dash="dash", line_color=BLUE,
+            annotation_text=f"Quality gate ({quality_floor:.1f})",
+            annotation_position="top right",
+        )
+    if max_impact is not None and pd.notna(max_impact):
+        fig.add_vline(
+            x=float(max_impact), line_dash="dash", line_color=ORANGE,
+            annotation_text=f"Budget cap ({max_impact:.3g} {impact_unit})",
+            annotation_position="top left",
+        )
+
+    fig.update_xaxes(title=f"{impact_label} ({impact_unit} / query)")
+    fig.update_yaxes(title=f"{quality_label} score")
     return apply(fig)
 
 

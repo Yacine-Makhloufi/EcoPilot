@@ -1,7 +1,8 @@
-"""Smart Router — the core EcoPilot experience.
+"""Smart Router — EcoPilot's primary quality-constrained green routing interface.
 
-Task → quality bar → priority → recommendation with explainability,
-dual baselines and data confidence.
+Single source of truth: `DecisionEngine.recommend()`, `confidence()`,
+`explain()`, and `alternatives()` (with on-demand `sensitivity_analysis()`
+and handoff to `EcoSimulator`).
 """
 
 from __future__ import annotations
@@ -10,13 +11,27 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from ..data import ENV_METRICS, LENGTH_ORDER
-from ..engine import (DecisionEngine, alternatives, confidence, explain,
-                      PRIORITY_PROFILES)
-from ..tasks import TASKS, TASK_ORDER, classify_text, task_for
+from ..analytics import sensitivity_analysis
+from ..data import ENV_METRICS, LENGTH_ORDER, LENGTH_TOKENS
+from ..engine import (
+    PRIORITY_PROFILES,
+    Candidate,
+    DecisionEngine,
+    Recommendation,
+    alternatives,
+    confidence,
+    explain,
+)
+from ..pareto import pareto_mask
+from ..tasks import TASKS, TASK_ORDER, classify_text
 from .. import viz
-from .components import (confidence_badge, data_banner, provenance_block,
-                         section, tile)
+from .components import (
+    confidence_badge,
+    data_banner,
+    provenance_block,
+    section,
+    tile,
+)
 from .state import get_data, get_engine
 
 EXAMPLES = {
@@ -29,6 +44,69 @@ EXAMPLES = {
     "Draft a friendly out-of-office email for next week.": "general",
 }
 
+_REJECTION_CATEGORIES = (
+    "All",
+    "Below quality bar",
+    "Missing benchmark",
+    "Missing/invalid impact",
+    "Exceeded env budget",
+    "Exceeded latency (TTFT)",
+)
+
+
+def _fmt_num(val: float | None, unit: str, *, decimals: int = 3) -> str:
+    if val is None or not np.isfinite(val):
+        return "n/a"
+    v = float(val)
+    if abs(v) >= 100:
+        return f"{v:,.1f} {unit}".strip()
+    if abs(v) >= 10:
+        return f"{v:,.2f} {unit}".strip()
+    return f"{v:.{decimals}g} {unit}".strip()
+
+
+def _fmt_std_hint(std_val: float | None, unit: str, extra: str = "") -> str:
+    std_part = (
+        f"±{_fmt_num(std_val, unit, decimals=2)} std"
+        if std_val is not None and np.isfinite(std_val)
+        else "± std n/a"
+    )
+    return f"{std_part} · {extra}" if extra else std_part
+
+
+def _fmt_saving(sv: float | None, qb_or_cur_label: str) -> tuple[str, str]:
+    if sv is None or not np.isfinite(sv):
+        return "n/a", "#6b7280"
+    v = float(sv)
+    if v > 0:
+        return f"−{v:.0%}", "#0e9f6e"
+    if abs(v) < 0.005:
+        return "0%", "#6b7280"
+    return f"+{abs(v):.0%}", "#f59e0b"
+
+
+def _classify_rejection(reasons: list[str]) -> str:
+    joined = " ; ".join(reasons).lower()
+    if "no " in joined and "score published" in joined:
+        return "Missing benchmark"
+    if "threshold" in joined or "absolute floor" in joined:
+        return "Below quality bar"
+    if "never treated as zero" in joined:
+        return "Missing/invalid impact"
+    if "environmental budget" in joined:
+        return "Exceeded env budget"
+    if "time to first token" in joined:
+        return "Exceeded latency (TTFT)"
+    return "Other"
+
+
+def _metric_value_for(cand: Candidate, metric: str) -> float:
+    return {
+        "carbon": cand.carbon_gco2e,
+        "energy": cand.energy_wh,
+        "water": cand.water_ml,
+    }[metric]
+
 
 def render() -> None:
     data = get_data()
@@ -37,210 +115,576 @@ def render() -> None:
         st.stop()
 
     st.title("Smart Router")
-    st.caption("Which model should run this task — with enough quality, at the "
-               "lowest environmental cost? Quality is a requirement, not a "
-               "currency that can buy a greener score.")
+    st.caption(
+        "Which model should handle this workload — meeting your quality and latency "
+        "requirements with the lowest environmental cost? Backed strictly by "
+        "DecisionEngine."
+    )
     data_banner(data)
 
-    # ------------------------------------------------------------------ inputs
+    # ------------------------------------------------------------------ A. Main Router Panel
     with st.container(border=True):
         col_in, col_cfg = st.columns([3, 2])
 
         with col_in:
+            preset = st.selectbox(
+                "Load example prompt (optional)",
+                ["(custom input)"] + list(EXAMPLES),
+                index=0,
+                help="Pick a sample task prompt to auto-fill the text area below.",
+            )
+            if preset != "(custom input)" and st.session_state.get("_router_last_preset") != preset:
+                st.session_state["router_task_text"] = preset
+                st.session_state["_router_last_preset"] = preset
+
             default_example = list(EXAMPLES)[0]
             task_text = st.text_area(
                 "Your task (classified automatically — you can override)",
-                value=st.session_state.get("task_text", default_example),
-                height=110,
-                help="Type the request you would send to an AI model. "
-                     "EcoPilot classifies it into a task family and picks the "
-                     "matching benchmark.")
+                value=st.session_state.get("router_task_text", st.session_state.get("task_text", default_example)),
+                height=105,
+                key="router_task_text_input",
+                help="Describe the request to classify it into an EcoPilot task family.",
+            )
+            st.session_state["router_task_text"] = task_text
+
             detected_key, det_conf = classify_text(task_text)
-            task = TASKS[detected_key]
             override = st.selectbox(
                 "Task type",
                 TASK_ORDER,
                 index=TASK_ORDER.index(detected_key),
-                format_func=lambda k: f"{TASKS[k].label} — quality measured on "
-                                      f"{', '.join(TASKS[k].benchmarks[:2])}")
+                format_func=lambda k: (
+                    f"{TASKS[k].label} — benchmarks: {', '.join(TASKS[k].benchmarks[:2])}"
+                ),
+            )
+            task = TASKS[override]
             if override != detected_key:
-                task = TASKS[override]
-                st.caption(f"Manual override: **{task.label}**")
+                st.caption(f"Manual override: **{task.label}** (auto-detected: {TASKS[detected_key].label})")
             else:
-                conf_txt = f" ({det_conf:.0%} keyword agreement)" if det_conf else ""
-                st.caption(f"Detected: **{task.label}**{conf_txt}")
+                conf_txt = f" ({det_conf:.0%} keyword match)" if det_conf else " (default general)"
+                st.caption(f"Auto-classified: **{task.label}**{conf_txt}")
+
+            current_model = st.selectbox(
+                "Baseline model you use today (optional)",
+                ["(none)"] + data.models(),
+                help="EcoPilot always compares against the strongest eligible model; add "
+                     "your current model to quantify savings vs your live setup.",
+            )
 
         with col_cfg:
-            metric = st.radio("Environmental metric", list(ENV_METRICS),
-                              format_func=lambda m: ENV_METRICS[m][1],
-                              horizontal=True)
+            metric = st.radio(
+                "Environmental metric",
+                list(ENV_METRICS),
+                format_func=lambda m: ENV_METRICS[m][1],
+                horizontal=True,
+            )
             profile = st.radio(
-                "Priority", list(PRIORITY_PROFILES),
+                "Priority profile",
+                list(PRIORITY_PROFILES),
                 format_func=lambda p: PRIORITY_PROFILES[p]["label"],
-                horizontal=True)
-            length = st.selectbox("Expected output length", LENGTH_ORDER, index=1,
-                                  help="Output tokens: Short=300, Medium=1,000, "
-                                       "Long=1,500, Extra Long=2,000")
+                horizontal=False,
+            )
+            length = st.selectbox(
+                "Expected output length",
+                LENGTH_ORDER,
+                index=1,
+                format_func=lambda l: f"{l} ({LENGTH_TOKENS.get(l, '?')} tokens)",
+                help="Dataset measurements correspond to fixed output token buckets.",
+            )
             threshold_pct = st.slider(
-                "Quality bar (share of the best available score)",
+                "Quality bar (% of strongest model score)",
                 50, 100, 90, 5, format="%d%%",
-                help="Models scoring below this share of the best model's "
-                     "benchmark score are excluded outright.")
+                help="Stage 1 excludes models scoring below this share of the highest benchmark score.",
+            )
             threshold = threshold_pct / 100.0
-            with st.expander("Optional hard constraints"):
-                use_ttft = st.checkbox("Maximum time to first token")
-                max_ttft = st.slider("Seconds", 0.5, 240.0, 10.0, 0.5,
-                                     disabled=not use_ttft)
-                use_floor = st.checkbox("Absolute quality floor (0–100)")
-                floor = st.slider("Minimum score", 0, 100, 60,
-                                  disabled=not use_floor)
-            current_model = st.selectbox(
-                "Model you use today (optional baseline)",
-                ["(none)"] + data.models(),
-                help="EcoPilot always compares against the strongest eligible "
-                     "model; add your current model to also see savings "
-                     "against your actual deployment.")
+
+        m_qkey, m_label, m_unit = ENV_METRICS[metric]
+        unit_short = m_unit.split()[0]
+
+        with st.expander("Optional hard constraints & custom optimisation weights", expanded=False):
+            c_lat, c_qfl, c_bud, c_wt = st.columns(4)
+            with c_lat:
+                use_ttft = st.checkbox("Max TTFT latency", key="r_use_ttft")
+                max_ttft = st.slider(
+                    "Max TTFT (s)", 0.5, 240.0, 15.0, 0.5,
+                    disabled=not use_ttft, key="r_max_ttft",
+                )
+            with c_qfl:
+                use_floor = st.checkbox("Absolute quality floor", key="r_use_floor")
+                floor = st.slider(
+                    "Min benchmark score", 0, 100, 60,
+                    disabled=not use_floor, key="r_floor",
+                )
+            with c_bud:
+                use_budget = st.checkbox("Environmental budget cap", key="r_use_budget")
+                default_bud = {"carbon": 5.0, "energy": 15.0, "water": 60.0}[metric]
+                max_imp = st.number_input(
+                    f"Max {unit_short}/query",
+                    min_value=0.001, max_value=10000.0,
+                    value=float(default_bud), step=0.5, format="%.3g",
+                    disabled=not use_budget, key=f"r_budget_{metric}",
+                )
+            with c_wt:
+                use_custom_w = st.checkbox("Custom Stage-2 weights", key="r_use_cw")
+                prof_w = PRIORITY_PROFILES[profile]["weights"]
+                w_imp = st.slider(
+                    "Impact weight", 0, 100, int(round(prof_w["impact"] * 100)), 5,
+                    disabled=not use_custom_w, key="r_w_imp",
+                )
+                w_qual = st.slider(
+                    "Quality weight", 0, 100, int(round(prof_w["quality"] * 100)), 5,
+                    disabled=not use_custom_w, key="r_w_qual",
+                )
+                w_lat = st.slider(
+                    "Latency weight", 0, 100, int(round(prof_w["latency"] * 100)), 5,
+                    disabled=not use_custom_w, key="r_w_lat",
+                )
+
+        custom_weights: dict[str, float] | None = None
+        if use_custom_w:
+            w_sum = w_imp + w_qual + w_lat
+            if w_sum <= 0:
+                st.error("Custom weights must sum to a positive value.")
+                st.stop()
+            custom_weights = {
+                "impact": float(w_imp),
+                "quality": float(w_qual),
+                "latency": float(w_lat),
+            }
+            st.caption(
+                f"Active normalised Stage-2 weights: Impact {w_imp / w_sum:.0%} · "
+                f"Quality {w_qual / w_sum:.0%} · Latency {w_lat / w_sum:.0%}"
+            )
 
     st.divider()
 
-    # ------------------------------------------------------------- recommend
-    rec = engine.recommend(
-        task.key, length=length, metric=metric, profile=profile,
+    # ------------------------------------------------------------------ Recommend (Single Source of Truth)
+    rec: Recommendation = engine.recommend(
+        task.key,
+        length=length,
+        metric=metric,
+        profile=profile,
         threshold_ratio=threshold,
-        max_ttft_s=max_ttft if use_ttft else None,
-        min_quality=float(floor) if use_floor else None)
+        max_ttft_s=float(max_ttft) if use_ttft else None,
+        min_quality=float(floor) if use_floor else None,
+        max_impact=float(max_imp) if use_budget else None,
+        custom_weights=custom_weights,
+    )
 
-    m_label, m_unit = ENV_METRICS[metric][1], ENV_METRICS[metric][2]
-    qkey = ENV_METRICS[metric][0]
+    if rec.era_warnings:
+        for ew in rec.era_warnings:
+            st.warning(ew, icon="⚠️")
 
     if rec.best is None:
-        st.error("No eligible model. Lower the quality bar, relax constraints, "
-                 "or check benchmark availability on the Data & Methodology page.")
-        _rejected_table(rec)
+        st.error(
+            "No eligible model satisfies all active Stage-1 constraints. "
+            "Relax the quality bar, TTFT latency limit, or environmental budget below."
+        )
+        _render_applied_constraints(rec)
+        _render_pricing_disclosure()
+        _render_rejected_section(rec)
+        provenance_block(data, {
+            "task": task.label,
+            "benchmark": rec.benchmark_key or "none",
+            "metric": f"{m_label} ({m_unit}, Combined scenario)",
+            "length": length,
+        })
         return
 
     best = rec.best
-    qb = rec.quality_baseline          # strongest eligible model
-    cur = (rec.by_model(current_model) if current_model != "(none)" else None)
+    qb = rec.quality_baseline
+    cur = rec.by_model(current_model) if current_model != "(none)" else None
+    conf = confidence(best, rec, data)
 
-    # ---- headline card -----------------------------------------------------
-    st.success(f"Recommended: **{best.model}** — {best.company} · {best.size} "
-               f"model on {best.host} · snapshot {best.snapshot}")
+    # ------------------------------------------------------------------ B. Recommended Model Panel
+    st.success(
+        f"**Recommended:** **{best.model}** ({best.company} · {best.size or 'n/a'} · "
+        f"Host `{best.host or 'n/a'}` · Benchmark `{rec.benchmark_key}` · Snapshot `{best.snapshot or 'n/a'}`)"
+    )
 
-    t1, t2, t3, t4, t5 = st.columns(5)
-    with t1:
+    # Row 1: Quality, Baseline Savings, Confidence
+    r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+    with r1c1:
         qr = DecisionEngine.quality_retained(best, qb)
-        tile("Quality retained", f"{qr:.0%}" if not np.isnan(qr) else "n/a",
-             f"{best.quality:.1f} on {rec.benchmark_key}")
-    with t2:
+        qr_txt = f"{qr:.0%}" if np.isfinite(qr) else "n/a"
+        tile(
+            f"Quality ({rec.benchmark_key})",
+            f"{best.quality:.1f}" if np.isfinite(best.quality) else "n/a",
+            f"{qr_txt} of strongest eligible" + (f" ({qb.model})" if qb else ""),
+            color="#0e9f6e",
+        )
+    with r1c2:
         sv_q = DecisionEngine.savings(best, qb, metric)
-        tile(f"{m_label} vs best model", f"−{sv_q:.0%}" if sv_q > 0 else f"+{abs(sv_q):.0%}",
-             f"vs {qb.model} ({m_unit})" if qb else "",
-             color="#0e9f6e" if sv_q > 0 else "#f59e0b")
-    with t3:
+        sv_q_txt, sv_q_col = _fmt_saving(sv_q, "best")
+        tile(
+            f"{m_short(metric)} vs strongest eligible",
+            sv_q_txt,
+            f"vs {qb.model}" if qb else "no quality baseline",
+            color=sv_q_col,
+        )
+    with r1c3:
         if cur is not None:
             sv_c = DecisionEngine.savings(best, cur, metric)
-            tile(f"{m_label} vs your model", f"−{sv_c:.0%}" if sv_c > 0 else f"+{abs(sv_c):.0%}",
-                 f"vs {cur.model} (current)",
-                 color="#0e9f6e" if sv_c > 0 else "#f59e0b")
+            sv_c_txt, sv_c_col = _fmt_saving(sv_c, "current")
+            tile(
+                f"{m_short(metric)} vs your baseline",
+                sv_c_txt,
+                f"vs {cur.model}",
+                color=sv_c_col,
+            )
         else:
-            tile("vs your model", "—", "select your current model above")
-    with t4:
-        tile("Latency", f"{best.ttft_s:.1f} s" if not np.isnan(best.ttft_s) else "n/a",
-             "time to first token")
-    with t5:
-        conf = confidence(best, rec, data)
-        st.markdown(f"""
-        <div style="border:1px solid #e5e7eb; border-radius:12px; padding:14px 16px;
-                    background:#ffffff;">
-          <div style="font-size:0.78rem; color:#6b7280; text-transform:uppercase;
-                      letter-spacing:0.04em;">Data confidence</div>
-          <div style="margin-top:6px;">{confidence_badge(conf['badge'])}</div>
-          <div style="font-size:0.78rem; color:#9ca3af; margin-top:6px;">
-          coverage {conf['coverage']:.0%} · ±{0 if np.isnan(conf['rel_std']) else conf['rel_std']:.0%} reported</div>
-        </div>""", unsafe_allow_html=True)
+            tile("vs your baseline", "—", "select a baseline model above")
+    with r1c4:
+        rel_std_txt = f"±{conf['rel_std']:.0%}" if np.isfinite(conf["rel_std"]) else "±n/a"
+        age_txt = f"{int(conf['age_days'])}d age" if np.isfinite(conf["age_days"]) else "age n/a"
+        st.markdown(
+            f"""
+            <div style="border:1px solid #e5e7eb; border-radius:12px; padding:14px 16px;
+                        background:#ffffff; height:100%;">
+              <div style="font-size:0.78rem; color:#6b7280; text-transform:uppercase;
+                          letter-spacing:0.04em;">Data confidence</div>
+              <div style="margin-top:6px;">{confidence_badge(conf['badge'])}</div>
+              <div style="font-size:0.78rem; color:#9ca3af; margin-top:6px;">
+                coverage {conf['coverage']:.0%} · {rel_std_txt} std · {age_txt}
+              </div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
 
-    # ---- why this model ----------------------------------------------------
-    with st.expander("Why this model?", expanded=True):
+    # Row 2: Per-query environmental & latency telemetry (never 0 on missing)
+    r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+    with r2c1:
+        tile(
+            "Carbon footprint / query",
+            _fmt_num(best.carbon_gco2e, "gCO₂e"),
+            _fmt_std_hint(best.carbon_std, "g", f"Host: {best.host or 'n/a'}"),
+        )
+    with r2c2:
+        tile(
+            "Energy / query",
+            _fmt_num(best.energy_wh, "Wh"),
+            _fmt_std_hint(best.energy_std, "Wh", f"HW: {best.hardware or 'n/a'}"),
+        )
+    with r2c3:
+        tile(
+            "Water / query",
+            _fmt_num(best.water_ml, "mL"),
+            _fmt_std_hint(best.water_std, "mL", "Site + Source"),
+        )
+    with r2c4:
+        tps_txt = f"Speed: {best.tps_median:.0f} tok/s" if np.isfinite(best.tps_median) else "Speed: n/a"
+        tile(
+            "Latency (TTFT)",
+            _fmt_num(best.ttft_s, "s", decimals=2),
+            tps_txt,
+        )
+
+    _render_pricing_disclosure()
+
+    # ------------------------------------------------------------------ F. Scale in EcoSimulator CTA
+    act_l, act_r = st.columns([2, 3])
+    with act_l:
+        if st.button("🏢 Scale in EcoSimulator", type="primary", width="stretch"):
+            st.session_state["sim_prefill"] = {
+                "task_key": task.key,
+                "length": length,
+                "metric": metric,
+                "profile": rec.profile,
+                "current_model": cur.model if cur is not None else (qb.model if qb is not None else best.model),
+                "recommended_model": best.model,
+                "threshold_pct": int(threshold_pct),
+                "max_ttft_s": float(max_ttft) if use_ttft else None,
+                "max_impact": float(max_imp) if use_budget else None,
+            }
+            st.session_state["sim_prefill_pending"] = True
+            nav_pages = st.session_state.get("_nav_pages", {})
+            if "simulator" in nav_pages:
+                st.switch_page(nav_pages["simulator"])
+            else:
+                st.info("Saved configuration to `st.session_state['sim_prefill']` for EcoSimulator.")
+    with act_r:
+        st.caption(
+            "Transfers this task category, output length, baseline model, metric, and "
+            "constraints directly into EcoSimulator without altering unrelated defaults."
+        )
+
+    # ------------------------------------------------------------------ C. Alternatives & Trade-offs
+    section(
+        "Alternatives & trade-offs",
+        f"Top eligible models evaluated on `{rec.benchmark_key}` at `{length}` output length.",
+    )
+
+    # Build Pareto status across all scored models with finite quality & >0 impact
+    scored_rows = []
+    for c in rec.candidates:
+        imp_val = _metric_value_for(c, metric)
+        scored_rows.append({
+            "model": c.model,
+            "quality": c.quality,
+            "impact": imp_val,
+            "eligible": c.eligible,
+        })
+    scatter_df = pd.DataFrame(scored_rows).set_index("model")
+    valid_p = (
+        scatter_df["quality"].notna()
+        & scatter_df["impact"].notna()
+        & (scatter_df["impact"] > 0)
+    )
+    p_mask = pd.Series(False, index=scatter_df.index, dtype=bool)
+    if valid_p.any():
+        p_mask.loc[valid_p] = pareto_mask(
+            scatter_df.loc[valid_p, "quality"],
+            scatter_df.loc[valid_p, "impact"],
+        )
+
+    # Comparison table: Winner + Top 5 Alternatives
+    comp_cands = rec.ranked[:6]
+    comp_rows = []
+    for idx, c in enumerate(comp_cands):
+        role = "Recommended" if idx == 0 else f"Alternative #{idx}"
+        if c.model == current_model:
+            role += " (Your baseline)"
+        sv_vs_best = DecisionEngine.savings(c, best, metric)
+        sv_txt = "0%" if idx == 0 else _fmt_saving(sv_vs_best, "winner")[0]
+        comp_rows.append({
+            "role": role,
+            "model": c.model,
+            "company": c.company,
+            f"quality ({rec.benchmark_key})": round(c.quality, 1) if np.isfinite(c.quality) else None,
+            "carbon (gCO₂e)": round(c.carbon_gco2e, 4) if np.isfinite(c.carbon_gco2e) else None,
+            "energy (Wh)": round(c.energy_wh, 4) if np.isfinite(c.energy_wh) else None,
+            "water (mL)": round(c.water_ml, 2) if np.isfinite(c.water_ml) else None,
+            "TTFT (s)": round(c.ttft_s, 2) if np.isfinite(c.ttft_s) else None,
+            "Pareto status": "Frontier" if bool(p_mask.get(c.model, False)) else "Dominated",
+            "Stage-2 score": round(c.score, 3) if np.isfinite(c.score) else None,
+            f"vs recommended ({m_short(metric).lower()})": sv_txt,
+        })
+    st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
+
+    # Visualizations: Trade-off scatter + Baseline savings bars
+    chart_left, chart_right = st.columns([3, 2])
+    with chart_left:
+        best_q = max(
+            (c.quality for c in rec.candidates if np.isfinite(c.quality)),
+            default=np.nan,
+        )
+        eff_floor = (
+            max(
+                threshold * best_q if np.isfinite(best_q) else -np.inf,
+                float(floor) if use_floor else -np.inf,
+            )
+        )
+        fig_scatter = viz.router_tradeoff_scatter(
+            scatter_df,
+            winner=best.model,
+            quality_baseline=qb.model if qb is not None else None,
+            current_model=cur.model if cur is not None else None,
+            quality_floor=eff_floor if np.isfinite(eff_floor) else None,
+            max_impact=float(max_imp) if use_budget else None,
+            impact_label=m_label,
+            impact_unit=unit_short,
+            quality_label=rec.benchmark_key.replace("_", " ").title(),
+        )
+        st.plotly_chart(fig_scatter, width="stretch")
+    with chart_right:
+        labels, values = [], []
+        if qb is not None and qb.model != best.model:
+            labels.append(f"vs {qb.model}\n(strongest eligible)")
+            values.append(DecisionEngine.savings(best, qb, metric))
+        if cur is not None and cur.model != best.model:
+            labels.append(f"vs {cur.model}\n(your baseline)")
+            values.append(DecisionEngine.savings(best, cur, metric))
+        if labels:
+            st.plotly_chart(
+                viz.savings_bars(labels, values, m_label, m_unit),
+                width="stretch",
+            )
+        else:
+            st.info(
+                "Recommended model equals the strongest eligible baseline"
+                + (" and your selected baseline." if cur is not None and cur.model == best.model else ".")
+            )
+
+    with st.expander(f"Full Stage-2 eligible ranking ({len(rec.eligible)} of {len(rec.candidates)} models)", expanded=False):
+        full_rows = [{
+            "rank": i + 1,
+            "model": c.model,
+            "company": c.company,
+            "size": c.size,
+            f"quality ({rec.benchmark_key})": round(c.quality, 1) if np.isfinite(c.quality) else None,
+            f"{m_label} / query": round(c.impact_mean, 4) if np.isfinite(c.impact_mean) else None,
+            "± std": round(c.impact_std, 4) if np.isfinite(c.impact_std) else None,
+            "carbon gCO₂e": round(c.carbon_gco2e, 4) if np.isfinite(c.carbon_gco2e) else None,
+            "energy Wh": round(c.energy_wh, 4) if np.isfinite(c.energy_wh) else None,
+            "water mL": round(c.water_ml, 2) if np.isfinite(c.water_ml) else None,
+            "TTFT s": round(c.ttft_s, 2) if np.isfinite(c.ttft_s) else None,
+            "Pareto": "Frontier" if bool(p_mask.get(c.model, False)) else "Dominated",
+            "score": round(c.score, 3),
+        } for i, c in enumerate(rec.ranked)]
+        st.dataframe(pd.DataFrame(full_rows), width="stretch", hide_index=True, height=320)
+
+    _render_rejected_section(rec)
+
+    # ------------------------------------------------------------------ D. Decision Explanation
+    with st.expander("Decision explanation & applied rules", expanded=True):
+        _render_applied_constraints(rec)
+        st.markdown("**Why this model won (`DecisionEngine.explain`):**")
         for line in explain(best, rec):
             st.markdown(f"- {line}")
-        if conf["reasons"]:
-            st.markdown("*(confidence caveats: " + "; ".join(conf["reasons"]) + ")*")
         if cur is not None and cur.model != best.model:
-            field = {"carbon": "carbon_gco2e", "energy": "energy_wh",
-                     "water": "water_ml"}[metric]
+            cur_val = _metric_value_for(cur, metric)
+            best_val = _metric_value_for(best, metric)
+            cur_q_txt = f"{cur.quality:.1f}" if np.isfinite(cur.quality) else "n/a"
             st.markdown(
-                f"- Compared with **your current model** ({cur.model}): "
-                f"quality {cur.quality:.1f} → {best.quality:.1f}, "
-                f"{m_label.lower()} {getattr(cur, field):.3g} → "
-                f"{getattr(best, field):.3g} {m_unit.split()[0]}.")
+                f"- Compared with **your baseline ({cur.model})**: "
+                f"quality {cur_q_txt} → {best.quality:.1f}, "
+                f"{m_label.lower()} {_fmt_num(cur_val, unit_short)} → {_fmt_num(best_val, unit_short)}."
+            )
+        st.markdown("**Data coverage, uncertainty & limitations (`confidence`):**")
+        rel_std_disp = f"±{conf['rel_std']:.0%}" if np.isfinite(conf["rel_std"]) else "n/a"
+        st.markdown(
+            f"- Confidence badge: **{conf['badge']}** (composite `{conf['composite']:.2f}`, "
+            f"metric coverage `{conf['coverage']:.0%}`, relative std `{rel_std_disp}`)."
+        )
+        if conf["reasons"]:
+            st.markdown("- Confidence caveats: " + "; ".join(conf["reasons"]))
+        st.markdown(
+            "- Measurements are dataset Combined estimates (50% Min + 50% Max) with CIF already "
+            "included in carbon; USD pricing data is not available in the current dataset."
+        )
 
-    # ---- savings chart -----------------------------------------------------
-    labels, values = [], []
-    if qb is not None and qb.model != best.model:
-        labels.append(f"vs {qb.model}\n(strongest eligible)")
-        values.append(DecisionEngine.savings(best, qb, metric))
-    if cur is not None and cur.model != best.model:
-        labels.append(f"vs {cur.model}\n(your current model)")
-        values.append(DecisionEngine.savings(best, cur, metric))
-    if labels:
-        st.plotly_chart(
-            viz.savings_bars(labels, values, m_label, m_unit),
-            use_container_width=True)
+    # ------------------------------------------------------------------ E. Sensitivity Analysis (On-Demand)
+    with st.expander("Decision stability & sensitivity analysis (on-demand)", expanded=False):
+        st.caption(
+            "Tests whether this recommendation holds across priority profiles, weight sweeps, "
+            "quality bars, and environmental budgets using `analytics.sensitivity_analysis()`. "
+            "Runs only when clicked to keep routing interactive."
+        )
+        cfg_sig = (
+            task.key,
+            length,
+            metric,
+            rec.profile,
+            round(threshold, 4),
+            float(max_ttft) if use_ttft else None,
+            float(floor) if use_floor else None,
+            float(max_imp) if use_budget else None,
+        )
+        if st.button("Run sensitivity analysis", key="router_run_sens"):
+            st.session_state["router_sens_cache"] = {
+                "sig": cfg_sig,
+                "result": sensitivity_analysis(
+                    engine,
+                    task_key=task.key,
+                    length=length,
+                    metric=metric,
+                    baseline_profile=rec.profile,
+                    threshold_ratio=threshold,
+                    max_ttft_s=float(max_ttft) if use_ttft else None,
+                    min_quality=float(floor) if use_floor else None,
+                    max_impact=float(max_imp) if use_budget else None,
+                ),
+            }
 
-    # ---- alternatives ------------------------------------------------------
-    alts = alternatives(rec, top=3)
-    if alts:
-        section("Top alternatives (all pass your quality bar)")
-        a_cols = st.columns(min(3, len(alts)))
-        for col, a in zip(a_cols, alts):
-            with col:
-                sv_a = DecisionEngine.savings(a, qb, metric)
-                st.markdown(f"""
-**{a.model}**
-<div style="color:#6b7280; font-size:0.85rem;">
-quality {a.quality:.1f} · {m_label.lower()} {a.impact_mean:.3g} {m_unit.split()[0]} ·
-{"−%.0f%%" % (sv_a * 100) if sv_a > 0 else "+%.0f%%" % abs(sv_a * 100)} vs strongest ·
-TTFT {a.ttft_s:.1f}s</div>
-""", unsafe_allow_html=True)
+        cached = st.session_state.get("router_sens_cache")
+        if cached is not None:
+            if cached["sig"] != cfg_sig:
+                st.info("Router inputs changed since the last sweep — click **Run sensitivity analysis** to refresh.")
+            sres = cached["result"]
+            sc1, sc2, sc3 = st.columns(3)
+            with sc1:
+                tile("Stability across feasible sweeps", f"{sres.overall_stability:.0%}", "share keeping current winner")
+            with sc2:
+                tile("Feasible parameter space", f"{sres.feasible_fraction:.0%}", "sweeps with ≥1 eligible model")
+            with sc3:
+                tile(
+                    "Decision robustness",
+                    "Sensitive" if sres.is_unstable else "Stable",
+                    "changes under weight/bar shifts" if sres.is_unstable else "consistent across profiles",
+                    color="#f59e0b" if sres.is_unstable else "#0e9f6e",
+                )
+            st.markdown("**Winner by standard priority profile:**")
+            prof_tbl = sres.profile_sweep.copy()
+            prof_tbl["impact"] = prof_tbl["impact"].map(lambda v: round(v, 4) if pd.notna(v) else None)
+            prof_tbl["quality"] = prof_tbl["quality"].map(lambda v: round(v, 1) if pd.notna(v) else None)
+            st.dataframe(prof_tbl, width="stretch", hide_index=True)
+            if sres.decision_boundaries:
+                st.markdown("**Detected decision boundaries:**")
+                for b in sres.decision_boundaries:
+                    st.markdown(f"- {b}")
 
-    # ---- full eligible ranking ----------------------------------------------
-    section("All eligible models",
-            f"Stage 1 kept {len(rec.eligible)} of {len(rec.candidates)} models "
-            f"(quality ≥ {threshold:.0%} of best on {rec.benchmark_key}"
-            + (f", TTFT ≤ {max_ttft:.0f}s" if use_ttft else "") + "). "
-              "Stage 2 ranks them under your priority profile.")
-    rows = [{
-        "rank": i + 1,
-        "model": c.model,
-        "company": c.company,
-        "size": c.size,
-        f"quality ({rec.benchmark_key})": round(c.quality, 1),
-        f"{m_label} / query": round(c.impact_mean, 4),
-        "± reported": round(c.impact_std, 4),
-        "energy Wh": round(c.energy_wh, 3),
-        "water mL": round(c.water_ml, 1),
-        "TTFT s": round(c.ttft_s, 1),
-        "score": round(c.score, 3),
-    } for i, c in enumerate(rec.ranked)]
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, height=320)
-
-    _rejected_table(rec)
-
-    provenance_block(data, {
-        "task": task.label, "benchmark": rec.benchmark_key,
-        "metric": f"{m_label} ({m_unit}, Combined scenario)",
-        "profile": PRIORITY_PROFILES[profile]["label"]})
+    provenance_block(
+        data,
+        {
+            "task": task.label,
+            "benchmark": rec.benchmark_key,
+            "metric": f"{m_label} ({m_unit}, Combined scenario)",
+            "profile": f"{PRIORITY_PROFILES[rec.profile]['label']}" + (" (custom weights)" if custom_weights else ""),
+        },
+    )
 
 
-def _rejected_table(rec) -> None:
-    with st.expander(f"Rejected models and why ({len(rec.rejected)})",
-                     expanded=False):
-        rows = [{
-            "model": c.model,
-            "reason": "; ".join(c.rejection_reasons),
-        } for c in rec.rejected]
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, height=280)
-        st.caption("Excluded models are never silently scored — a missing "
-                   "benchmark means quality cannot be established for that "
-                   "task, so the model is filtered out in Stage 1.")
+def m_short(metric: str) -> str:
+    return {"carbon": "Carbon", "energy": "Energy", "water": "Water"}[metric]
+
+
+def _render_pricing_disclosure() -> None:
+    st.caption(
+        "Cost note: **USD pricing data is not available in the current dataset.** "
+        "All trade-offs strictly compare quality, latency (TTFT), and environmental costs "
+        "(carbon gCO₂e, energy Wh, water mL)."
+    )
+
+
+def _render_applied_constraints(rec: Recommendation) -> None:
+    w = rec.weights_used or PRIORITY_PROFILES[rec.profile]["weights"]
+    unit_short = ENV_METRICS[rec.metric][2].split()[0]
+    parts = [
+        f"Benchmark `{rec.benchmark_key or 'none'}` (no imputation)",
+        f"Quality bar ≥ `{rec.threshold_ratio:.0%}` of best",
+        "Impact `> 0` (missing/zero excluded)",
+    ]
+    if rec.min_quality is not None:
+        parts.append(f"Quality floor ≥ `{rec.min_quality:.1f}`")
+    if rec.max_ttft_s is not None:
+        parts.append(f"Max TTFT ≤ `{rec.max_ttft_s:.1f}s`")
+    if rec.max_impact is not None:
+        parts.append(f"Budget ≤ `{rec.max_impact:.3g} {unit_short}`")
+    st.markdown(
+        f"- **Stage-1 constraints applied:** {' · '.join(parts)}\n"
+        f"- **Stage-2 scoring weights ({rec.profile}):** "
+        f"impact `{w['impact']:.0%}` · quality `{w['quality']:.0%}` · latency `{w['latency']:.0%}`"
+    )
+
+
+def _render_rejected_section(rec: Recommendation) -> None:
+    with st.expander(f"Rejected models and why ({len(rec.rejected)})", expanded=False):
+        if not rec.rejected:
+            st.info("All evaluated models passed Stage-1 constraints.")
+            return
+        cat_filter = st.selectbox(
+            "Filter rejections by reason",
+            _REJECTION_CATEGORIES,
+            index=0,
+            key="router_reject_filter",
+        )
+        rows = []
+        for c in rec.rejected:
+            cat = _classify_rejection(c.rejection_reasons)
+            if cat_filter != "All" and cat != cat_filter:
+                continue
+            rows.append({
+                "model": c.model,
+                "category": cat,
+                "quality": round(c.quality, 1) if np.isfinite(c.quality) else None,
+                "impact": round(c.impact_mean, 4) if np.isfinite(c.impact_mean) else None,
+                "TTFT (s)": round(c.ttft_s, 2) if np.isfinite(c.ttft_s) else None,
+                "reason": "; ".join(c.rejection_reasons),
+            })
+        if rows:
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True, height=280)
+        else:
+            st.info(f"No rejected models in category '{cat_filter}'.")
+        st.caption(
+            "Excluded models are never silently scored — missing benchmarks or missing/zero "
+            "environmental impacts fail Stage-1 integrity filtering."
+        )

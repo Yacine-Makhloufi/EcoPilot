@@ -402,6 +402,125 @@ def test_one_benchmark_per_task(engine):
         assert used <= {rec.benchmark_key}
 
 
+def test_router_metadata_nan_safety_and_tradeoff_viz(data, engine):
+    """Milestone 4.3: engine exposes read-only metadata without changing scores,
+    and router/viz formatters never emit '+nan%' or treat missing metrics as zero."""
+    from ecopilot import viz
+    from ecopilot.ui import router as router_ui
+
+    rec = engine.recommend(
+        "coding", length="Medium", metric="carbon", profile="green",
+        threshold_ratio=0.9, max_impact=5.0,
+        custom_weights={"impact": 2.0, "quality": 1.0, "latency": 1.0},
+    )
+    assert rec.weights_used["impact"] == pytest.approx(0.50)
+    assert rec.weights_used["quality"] == pytest.approx(0.25)
+    assert rec.weights_used["latency"] == pytest.approx(0.25)
+    assert rec.best is not None
+    assert rec.best.hardware != ""
+    assert np.isfinite(rec.best.carbon_std)
+
+    # NaN / invalid value formatting guards (never '+nan%' or fake '0')
+    assert router_ui._fmt_num(float("nan"), "gCO₂e") == "n/a"
+    assert router_ui._fmt_num(float("inf"), "Wh") == "n/a"
+    assert router_ui._fmt_std_hint(float("nan"), "g", "Host: X") == "± std n/a · Host: X"
+    assert router_ui._fmt_saving(float("nan"), "best")[0] == "n/a"
+    assert router_ui._fmt_saving(0.42, "best")[0] == "−42%"
+    assert router_ui._fmt_saving(-0.15, "best")[0] == "+15%"
+    assert router_ui._classify_rejection(["no livecodebench score published"]) == "Missing benchmark"
+    assert router_ui._classify_rejection(["carbon emissions 8 gCO2e > 5 gCO2e environmental budget"]) == "Exceeded env budget"
+
+    # Missing water/energy on a model renders n/a, never 0
+    mini = _mini_raw_df().copy()
+    mini.loc[mini["Model"] == "Model-Clean", "Mean Combined Water (Site & Source, mL)"] = np.nan
+    mini.loc[mini["Model"] == "Model-Clean", "Std Combined Water (Site & Source, mL)"] = np.nan
+    eco_m = EcoData(mini, Path("mini_nan.csv"))
+    rec_m = DecisionEngine(eco_m).recommend("coding", length="Medium", metric="carbon", profile="green", threshold_ratio=0.8)
+    assert rec_m.best is not None
+    assert router_ui._fmt_num(rec_m.best.water_ml, "mL") == "n/a"
+    assert router_ui._fmt_saving(DecisionEngine.savings(rec_m.best, rec_m.quality_baseline, "water"), "best")[0] == "n/a"
+
+    # Viz helpers handle NaN savings & router trade-off scatter cleanly
+    fig_sv = viz.savings_bars(["A", "B"], [float("nan"), 0.5], "Carbon", "gCO2e")
+    assert list(fig_sv.data[0].text) == ["n/a", "+50%"]
+
+    sdf = pd.DataFrame({
+        "quality": [c.quality for c in rec.candidates],
+        "impact": [c.carbon_gco2e for c in rec.candidates],
+        "eligible": [c.eligible for c in rec.candidates],
+    }, index=[c.model for c in rec.candidates])
+    fig_sc = viz.router_tradeoff_scatter(
+        sdf, winner=rec.best.model,
+        quality_baseline=rec.quality_baseline.model if rec.quality_baseline else None,
+        current_model=None, quality_floor=80.0, max_impact=5.0,
+        impact_label="Carbon", impact_unit="gCO2e", quality_label="Livecodebench",
+    )
+    assert fig_sc.data
+
+
+def test_router_ui_apptest_navigation_constraints_sensitivity_and_handoff():
+    """End-to-end Streamlit AppTest: Smart Router landing, metric switches,
+    budget/weights controls, sensitivity button, EcoSimulator handoff, and Home."""
+    from streamlit.testing.v1 import AppTest
+
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=60).run()
+    assert not at.exception
+    assert [t.value for t in at.title] == ["Smart Router"]
+
+    all_txt = " ".join(
+        [m.value for m in at.markdown]
+        + [c.value for c in at.caption]
+        + [s.value for s in at.success]
+    )
+    assert "+nan%" not in all_txt
+    assert "USD pricing data is not available" in all_txt
+
+    # Carbon -> Energy -> Water switching works without error
+    for mkey in ("energy", "water", "carbon"):
+        r_m = [r for r in at.radio if r.label == "Environmental metric"][0]
+        r_m.set_value(mkey).run()
+        assert not at.exception
+        assert len(at.success) == 1
+
+    # Enable impossible environmental budget cap -> clean error, no crash
+    cb_bud = [cb for cb in at.checkbox if cb.label == "Environmental budget cap"][0]
+    cb_bud.set_value(True).run()
+    num_bud = [n for n in at.number_input if "Max " in n.label][0]
+    num_bud.set_value(0.001).run()
+    assert not at.exception
+    assert len(at.error) >= 1
+
+    # Disable budget cap, enable custom weights, run on-demand sensitivity
+    cb_bud = [cb for cb in at.checkbox if cb.label == "Environmental budget cap"][0]
+    cb_bud.set_value(False).run()
+    cb_cw = [cb for cb in at.checkbox if cb.label == "Custom Stage-2 weights"][0]
+    cb_cw.set_value(True).run()
+    assert not at.exception
+
+    btn_sens = [b for b in at.button if "Run sensitivity analysis" in b.label][0]
+    btn_sens.click().run()
+    assert not at.exception
+    assert "router_sens_cache" in at.session_state
+
+    # Scale in EcoSimulator CTA hands off state & opens EcoSimulator
+    btn_scale = [b for b in at.button if "Scale in EcoSimulator" in b.label][0]
+    btn_scale.click().run()
+    assert not at.exception
+    assert [t.value for t in at.title] == ["EcoSimulator"]
+    assert "sim_prefill" in at.session_state
+
+    # Editing EcoSimulator requests/day afterward preserves user input (no overwrite)
+    ni_day = [n for n in at.number_input if n.label == "AI requests per day"][0]
+    ni_day.set_value(25_000).run()
+    assert not at.exception
+    assert [n for n in at.number_input if n.label == "AI requests per day"][0].value == 25_000
+
+    # Home remains cleanly accessible
+    at_home = AppTest.from_string("from ecopilot.ui import home\nhome.render()\n", default_timeout=60).run()
+    assert not at_home.exception
+
+
 # ---------------------------------------------------------------- simulator
 
 
