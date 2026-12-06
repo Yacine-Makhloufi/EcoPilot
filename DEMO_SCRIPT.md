@@ -1,6 +1,6 @@
 # EcoPilot Demo Recording Plan
 
-**Target runtime:** 2 minutes 30 seconds. **Format:** 16:9 screen recording with narration; capture the Streamlit app at a readable desktop resolution. This plan is not a video file. No video is included in the repository.
+**Target runtime:** 2 minutes 30 seconds. **Format:** 16:9 screen recording with narration; capture the Streamlit app at a readable desktop resolution. This plan is not a video file. No demo video is tracked in Git.
 
 ## Before recording
 

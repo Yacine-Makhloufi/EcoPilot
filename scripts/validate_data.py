@@ -16,6 +16,12 @@ from ecopilot.data import EcoData  # noqa: E402
 
 
 def main() -> int:
+    # Windows PowerShell commonly uses cp1252; validation details can contain
+    # symbols such as the approximation sign, so keep the CLI from crashing
+    # while reporting otherwise successful checks.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
     path = sys.argv[1] if len(sys.argv) > 1 else None
     try:
         data = EcoData.load(path)
