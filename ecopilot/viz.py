@@ -116,14 +116,27 @@ def budget_gauge(spent: float, budget: float, unit: str = "gCO2e") -> go.Figure:
 # --------------------------------------------------------------------------
 
 
+def _fmt_bar_value(v: float | None, unit: str) -> str:
+    if v is None or pd.isna(v):
+        return "n/a"
+    v = float(v)
+    if abs(v) < 10:
+        return f"{v:.2f} {unit}"
+    if abs(v) < 100:
+        return f"{v:,.1f} {unit}"
+    return f"{v:,.0f} {unit}"
+
+
 def scenario_bars(results, attribute: str, title: str, unit: str) -> go.Figure:
     names = [r.name for r in results]
-    values = [getattr(r, attribute) for r in results]
+    raw_vals = [getattr(r, attribute) for r in results]
+    y_vals = [float(v) if (v is not None and pd.notna(v)) else 0.0 for v in raw_vals]
     colors = [BLUE, ACCENT, "#7ee0b3"][: len(results)]
     fig = go.Figure(go.Bar(
-        x=names, y=values, marker_color=colors,
-        text=[f"{v:,.0f} {unit}" for v in values], textposition="outside",
-        hovertemplate="<b>%{x}</b><br>%{y:,.0f} " + unit + "<extra></extra>"))
+        x=names, y=y_vals, marker_color=colors,
+        text=[_fmt_bar_value(v, unit) for v in raw_vals],
+        textposition="outside",
+        hovertemplate="<b>%{x}</b><br>%{text}<extra></extra>"))
     fig.update_yaxes(title=f"{title} ({unit})")
     return apply(fig)
 

@@ -441,6 +441,390 @@ def test_simulator_trace_sums_to_total(data, engine):
         cur.annual_carbon_kg, rel=5e-3)
 
 
+def test_simulator_daily_monthly_annual_hand_calculated_and_uncertainty():
+    """Verify independent hand calculations for multi-horizon volumes and
+    partition-invariant within-model / distinct-model quadrature uncertainty."""
+    raw = _analytical_fixture_df().copy()
+    # Add GPQA Diamond scores so coding (LiveCodeBench) and reasoning (GPQA) route to distinct models
+    raw["GPQA Diamond (Scientific Reasoning)"] = np.nan
+    raw.loc[raw["Model"] == "M1", "GPQA Diamond (Scientific Reasoning)"] = 92.0  # c=1.0, c_std=0.1
+    raw.loc[raw["Model"] == "M2", "GPQA Diamond (Scientific Reasoning)"] = 70.0  # c=3.0, c_std=0.2
+    raw.loc[raw["Model"] == "M3", "GPQA Diamond (Scientific Reasoning)"] = 80.0
+
+    eco = EcoData(raw, Path("sim_math.csv"))
+    eng = DecisionEngine(eco)
+
+    lines_split = [
+        simulator.TaskLine("coding", 0.60, "Medium"),     # cons@90% -> M2 (c=3.0, s=0.2); aggr@70% -> M1
+        simulator.TaskLine("reasoning", 0.40, "Medium"),  # both -> M1 (c=1.0, s=0.1)
+    ]
+    res = simulator.simulate(
+        eco, eng,
+        requests_per_day=1000.0,
+        operating_days_per_month=20.0,
+        lines=lines_split,
+        current_model="M2",
+        conservative=0.90,
+        aggressive=0.70,
+    )
+    cur, cons, aggr = res
+
+    # Horizon volumes: 1,000/day * 20 days/mo = 20,000/mo -> 240,000/year
+    assert cur.daily_queries == pytest.approx(1000.0)
+    assert cur.monthly_queries == pytest.approx(20_000.0)
+    assert cur.annual_queries == pytest.approx(240_000.0)
+
+    # Current = 100% on M2 (c=3.0 g, c_std=0.2 g, e=12.0 Wh, w=30.0 mL)
+    assert cur.daily_carbon_kg == pytest.approx(1000 * 3.0 / 1000.0)          # 3.0 kg
+    assert cur.monthly_carbon_kg == pytest.approx(20_000 * 3.0 / 1000.0)     # 60.0 kg
+    assert cur.annual_carbon_kg == pytest.approx(240_000 * 3.0 / 1000.0)     # 720.0 kg
+    assert cur.daily_energy_kwh == pytest.approx(1000 * 12.0 / 1000.0)       # 12.0 kWh
+    assert cur.monthly_energy_kwh == pytest.approx(240.0)
+    assert cur.annual_energy_kwh == pytest.approx(2880.0)
+    assert cur.daily_water_l == pytest.approx(30.0)
+    assert cur.monthly_water_l == pytest.approx(600.0)
+    assert cur.annual_water_l == pytest.approx(7200.0)
+
+    # Partition invariance: both tasks use M2, so grouped std == 240,000 * 0.2 / 1000 = 48.0 kg
+    assert cur.annual_carbon_std_kg == pytest.approx(48.0)
+    assert cur.monthly_carbon_std_kg == pytest.approx(4.0)
+    assert cur.daily_carbon_std_kg == pytest.approx(0.2)
+    assert cur.annual_carbon_std_systematic_kg == pytest.approx(48.0)
+
+    # Conservative allocates 60% coding -> M2 (q=80 >= 0.9*85=76.5) and 40% reasoning -> M1 (q=92)
+    # n_coding = 144,000, n_reason = 96,000
+    assert cons.allocation["coding"] == "M2"
+    assert cons.allocation["reasoning"] == "M1"
+    expected_cons_c = (144_000 * 3.0 + 96_000 * 1.0) / 1000.0   # 432 + 96 = 528.0 kg
+    assert cons.annual_carbon_kg == pytest.approx(expected_cons_c)
+    u_m2 = 144_000 * 0.2 / 1000.0   # 28.8 kg
+    u_m1 = 96_000 * 0.1 / 1000.0    # 9.6 kg
+    assert cons.annual_carbon_std_kg == pytest.approx(np.hypot(u_m2, u_m1))
+    assert cons.annual_carbon_std_systematic_kg == pytest.approx(u_m2 + u_m1)
+
+    # Aggressive @70% allocates BOTH tasks -> M1 (60 >= 59.5 and 92) -> grouped std == 240,000 * 0.1 / 1000 = 24.0 kg
+    assert aggr.allocation == {"coding": "M1", "reasoning": "M1"}
+    assert aggr.annual_carbon_kg == pytest.approx(240.0)
+    assert aggr.annual_carbon_std_kg == pytest.approx(24.0)
+    assert aggr.formulas and aggr.assumptions
+
+
+def test_simulator_missing_impact_and_partial_coverage_never_zero():
+    """Zero-coverage metrics must return NaN (never 0.0) and partial coverage must warn."""
+    raw = _mini_raw_df().copy()
+    # Model-PartialWater has carbon/energy, but missing water and missing energy std
+    partial = raw.iloc[[0]].copy()
+    partial["Model"] = "Model-PartialWater"
+    partial["Mean Combined Water (Site & Source, mL)"] = np.nan
+    partial["Std Combined Water (Site & Source, mL)"] = np.nan
+    partial["Std Combined Energy (Wh)"] = np.nan
+    combined = pd.concat([raw, partial], ignore_index=True)
+
+    eco = EcoData(combined, Path("sim_missing.csv"))
+    eng = DecisionEngine(eco)
+
+    # 1) All workload on Model-MissingImpact -> all totals NaN, coverage = 0.0
+    res_miss = simulator.simulate(
+        eco, eng,
+        requests_per_day=500,
+        operating_days_per_month=20,
+        lines=[simulator.TaskLine("coding", 1.0, "Medium")],
+        current_model="Model-MissingImpact",
+    )
+    cur_miss, cons_miss, _ = res_miss
+    assert cur_miss.carbon_coverage == 0.0
+    assert cur_miss.energy_coverage == 0.0
+    assert cur_miss.water_coverage == 0.0
+    assert np.isnan(cur_miss.annual_carbon_kg)
+    assert np.isnan(cur_miss.monthly_carbon_kg)
+    assert np.isnan(cur_miss.daily_carbon_kg)
+    assert np.isnan(cur_miss.annual_carbon_std_kg)
+    sv = simulator.savings_vs_current(cur_miss, cons_miss)
+    assert np.isnan(sv["carbon"])
+    assert simulator.carbon_equivalents(cur_miss.annual_carbon_kg) == []
+
+    # 2) Zero carbon baseline is rejected as non-positive -> treated as missing, not 0.0 kg!
+    res_zero = simulator.simulate(
+        eco, eng,
+        requests_per_day=500,
+        operating_days_per_month=20,
+        lines=[simulator.TaskLine("coding", 1.0, "Medium")],
+        current_model="Model-ZeroCarbon",
+    )
+    assert np.isnan(res_zero[0].annual_carbon_kg)
+    assert res_zero[1].allocation["coding"] != "Model-ZeroCarbon"
+
+    # 3) Partial workload coverage: Model-PartialWater -> carbon=100%, water=0% (NaN)
+    res_part = simulator.simulate(
+        eco, eng,
+        requests_per_day=500,
+        operating_days_per_month=20,
+        lines=[simulator.TaskLine("coding", 1.0, "Medium")],
+        current_model="Model-PartialWater",
+    )
+    p_cur = res_part[0]
+    assert p_cur.carbon_coverage == pytest.approx(1.0)
+    assert p_cur.water_coverage == pytest.approx(0.0)
+    assert np.isnan(p_cur.annual_water_l)
+    assert np.isnan(p_cur.annual_energy_std_kwh)
+    assert any("missing or non-positive water" in w for w in p_cur.warnings)
+
+    # 4) Mixed 50% valid + 50% missing water -> 50% water coverage & explicit partial-coverage warning
+    res_half = simulator.simulate(
+        eco, eng,
+        requests_per_day=500,
+        operating_days_per_month=20,
+        lines=[simulator.TaskLine("coding", 0.5, "Medium"),
+               simulator.TaskLine("general", 0.5, "Medium")],
+        current_model="Model-PartialWater",
+    )
+    h_cur = res_half[0]
+    assert h_cur.water_coverage == 0.0
+    # Route coding -> Model-Clean (water=5 mL) and mock partial by routing general to Model-PartialWater directly via _project:
+    sc_mixed = simulator.ScenarioResult(
+        name="Mixed", quality_bar=None,
+        allocation={"coding": "Model-Clean", "general": "Model-PartialWater"},
+        daily_queries=500.0, monthly_queries=10_000.0, annual_queries=120_000.0,
+        operating_days_per_month=20.0,
+    )
+    simulator._project(eco, sc_mixed, [
+        simulator.TaskLine("coding", 0.5, "Medium"),
+        simulator.TaskLine("general", 0.5, "Medium"),
+    ])
+    assert sc_mixed.water_coverage == pytest.approx(0.5)
+    assert sc_mixed.annual_water_l == pytest.approx(120_000 * 0.5 * 5.0 / 1000.0)
+    assert any("Partial water data coverage (50%" in w for w in sc_mixed.warnings)
+
+
+def test_simulator_constraints_validation_and_ui_import(data, engine):
+    """Verify backward-compatible volume_per_month cadence, engine constraints,
+    input validation errors, and clean UI module import."""
+    import ecopilot.ui.simulator_ui  # noqa: F401
+    from ecopilot import viz
+
+    lines = [
+        simulator.TaskLine("coding", 2.0, "Medium"),   # unnormalised shares (sum=4.0)
+        simulator.TaskLine("general", 2.0, "Short"),
+    ]
+    res = simulator.simulate(
+        data, engine,
+        volume_per_month=22_000,
+        operating_days_per_month=22.0,
+        lines=lines,
+        current_model=data.models()[0],
+        max_ttft_s=15.0,
+    )
+    cur, cons, aggr = res
+    assert cur.daily_queries == pytest.approx(1000.0)
+    assert cur.monthly_queries == pytest.approx(22_000.0)
+    assert cur.annual_queries == pytest.approx(264_000.0)
+    assert any("normalised to 100%" in w for w in cur.warnings)
+
+    # Scenario chart helper handles small daily values and NaN safely
+    fig = viz.scenario_bars(res, "daily_carbon_kg", "Daily carbon emissions", "kg CO₂e")
+    assert fig.data
+
+    # Invalid arguments raise explicit ValueError
+    with pytest.raises(ValueError):
+        simulator.simulate(data, engine, requests_per_day=0, lines=lines, current_model=data.models()[0])
+    with pytest.raises(ValueError):
+        simulator.simulate(data, engine, requests_per_day=100, operating_days_per_month=32, lines=lines, current_model=data.models()[0])
+    with pytest.raises(ValueError):
+        simulator.simulate(data, engine, requests_per_day=100, lines=[], current_model=data.models()[0])
+    with pytest.raises(ValueError):
+        simulator.simulate(data, engine, requests_per_day=100, lines=lines, current_model=data.models()[0], metric="bad_metric")
+
+
+def test_simulator_coverage_aware_savings_high1():
+    """Asymmetric or mismatched-subset coverage must return NaN rather than distorted % savings."""
+    base = {
+        "SnapshotDate": "2026-10-15",
+        "API ID": "cov-api",
+        "Company": "TestCo",
+        "Size": "Medium",
+        "Hardware": "DGX A100",
+        "Host": "Azure",
+        "ContextWindow": "128k",
+        "Query Length": 1000,
+        "MedianTokens/s": 100.0,
+        "First AnswerToken (s)": 1.0,
+        "CIF": 0.25,
+    }
+    rows = [
+        # OptFull has full C/E/W across Short & Medium (c=1.0, e=4.0, w=10.0 at Medium; c=2.0, e=8.0, w=20.0 at Short)
+        {**base, "Model": "OptFull", "length": "Medium", "LiveCodeBench (Coding)": 90.0,
+         "Mean Combined Carbon (gCO2e)": 1.0, "Std Combined Carbon (gCO2e)": 0.1,
+         "Mean Combined Energy (Wh)": 4.0, "Std Combined Energy (Wh)": 0.4,
+         "Mean Combined Water (Site & Source, mL)": 10.0, "Std Combined Water (Site & Source, mL)": 1.0},
+        {**base, "Model": "OptFull", "length": "Short", "Query Length": 300,
+         "Artificial Analysis Intelligence Index": 80.0,
+         "Mean Combined Carbon (gCO2e)": 2.0, "Std Combined Carbon (gCO2e)": 0.2,
+         "Mean Combined Energy (Wh)": 8.0, "Std Combined Energy (Wh)": 0.8,
+         "Mean Combined Water (Site & Source, mL)": 20.0, "Std Combined Water (Site & Source, mL)": 2.0},
+        # MissAllThreeAtShort misses Carbon, Energy, and Water at Short (so 50% coverage overall)
+        {**base, "Model": "MissShort", "length": "Medium", "LiveCodeBench (Coding)": 80.0,
+         "Mean Combined Carbon (gCO2e)": 4.0, "Std Combined Carbon (gCO2e)": 0.4,
+         "Mean Combined Energy (Wh)": 16.0, "Std Combined Energy (Wh)": 1.6,
+         "Mean Combined Water (Site & Source, mL)": 40.0, "Std Combined Water (Site & Source, mL)": 4.0},
+        {**base, "Model": "MissShort", "length": "Short", "Query Length": 300,
+         "Artificial Analysis Intelligence Index": 75.0,
+         "Mean Combined Carbon (gCO2e)": np.nan, "Std Combined Carbon (gCO2e)": np.nan,
+         "Mean Combined Energy (Wh)": np.nan, "Std Combined Energy (Wh)": np.nan,
+         "Mean Combined Water (Site & Source, mL)": np.nan, "Std Combined Water (Site & Source, mL)": np.nan},
+        # CurPartialE_W has Carbon at Short (4.0) so Carbon=100%, but misses Energy & Water at Short (E=50%, W=50%)
+        {**base, "Model": "CurPartEW", "length": "Medium", "LiveCodeBench (Coding)": 85.0,
+         "Mean Combined Carbon (gCO2e)": 2.0, "Std Combined Carbon (gCO2e)": 0.2,
+         "Mean Combined Energy (Wh)": 8.0, "Std Combined Energy (Wh)": 0.8,
+         "Mean Combined Water (Site & Source, mL)": 20.0, "Std Combined Water (Site & Source, mL)": 2.0},
+        {**base, "Model": "CurPartEW", "length": "Short", "Query Length": 300,
+         "Artificial Analysis Intelligence Index": 78.0,
+         "Mean Combined Carbon (gCO2e)": 4.0, "Std Combined Carbon (gCO2e)": 0.4,
+         "Mean Combined Energy (Wh)": np.nan, "Std Combined Energy (Wh)": np.nan,
+         "Mean Combined Water (Site & Source, mL)": np.nan, "Std Combined Water (Site & Source, mL)": np.nan},
+        # AltMissMed misses Carbon & Energy at Medium while CurMissShort misses Carbon & Energy at Short (50% vs 50%, disjoint!)
+        {**base, "Model": "MissMed", "length": "Medium", "LiveCodeBench (Coding)": 80.0,
+         "Mean Combined Carbon (gCO2e)": np.nan, "Std Combined Carbon (gCO2e)": np.nan,
+         "Mean Combined Energy (Wh)": np.nan, "Std Combined Energy (Wh)": np.nan,
+         "Mean Combined Water (Site & Source, mL)": 5.0, "Std Combined Water (Site & Source, mL)": 0.5},
+        {**base, "Model": "MissMed", "length": "Short", "Query Length": 300,
+         "Artificial Analysis Intelligence Index": 75.0,
+         "Mean Combined Carbon (gCO2e)": 1.0, "Std Combined Carbon (gCO2e)": 0.1,
+         "Mean Combined Energy (Wh)": 4.0, "Std Combined Energy (Wh)": 0.4,
+         "Mean Combined Water (Site & Source, mL)": 10.0, "Std Combined Water (Site & Source, mL)": 1.0},
+    ]
+    eco = EcoData(pd.DataFrame(rows), Path("cov_test.csv"))
+    eng = DecisionEngine(eco)
+    lines = [
+        simulator.TaskLine("coding", 0.5, "Medium"),
+        simulator.TaskLine("general", 0.5, "Short"),
+    ]
+
+    # Case A: Asymmetric Carbon (50% vs 100%), Energy (50% vs 100%), Water (50% vs 100%)
+    res_a = simulator.simulate(eco, eng, requests_per_day=100, operating_days_per_month=20,
+                               lines=lines, current_model="MissShort")
+    sv_a = simulator.savings_vs_current(res_a[0], res_a[1])
+    assert np.isnan(sv_a["carbon"])
+    assert np.isnan(sv_a["energy"])
+    assert np.isnan(sv_a["water"])
+
+    # Case B: Carbon coverage matches (100% vs 100% -> valid saving!), Energy & Water asymmetric (50% vs 100% -> NaN!)
+    res_b = simulator.simulate(eco, eng, requests_per_day=100, operating_days_per_month=20,
+                               lines=lines, current_model="CurPartEW")
+    sv_b = simulator.savings_vs_current(res_b[0], res_b[1])
+    # CurPartEW carbon: avg(2,4)=3.0; OptFull carbon: avg(1,2)=1.5 -> (3.0 - 1.5)/3.0 = 50%
+    assert sv_b["carbon"] == pytest.approx(0.50)
+    assert np.isnan(sv_b["energy"])
+    assert np.isnan(sv_b["water"])
+
+    # Case C: Equal 50% vs 50% coverage on DISJOINT tasks (Medium vs Short) -> must still return NaN!
+    sc_cur_c = simulator.ScenarioResult(
+        name="CurDisjoint", quality_bar=None,
+        allocation={"coding": "MissShort", "general": "MissShort"},
+        daily_queries=100, monthly_queries=2000, annual_queries=24000, operating_days_per_month=20,
+    )
+    sc_oth_c = simulator.ScenarioResult(
+        name="OthDisjoint", quality_bar=None,
+        allocation={"coding": "MissMed", "general": "MissMed"},
+        daily_queries=100, monthly_queries=2000, annual_queries=24000, operating_days_per_month=20,
+    )
+    simulator._project(eco, sc_cur_c, lines)
+    simulator._project(eco, sc_oth_c, lines)
+    sv_c = simulator.savings_vs_current(sc_cur_c, sc_oth_c)
+    assert sc_cur_c.carbon_coverage == pytest.approx(0.5)
+    assert sc_oth_c.carbon_coverage == pytest.approx(0.5)
+    assert np.isnan(sv_c["carbon"])
+    assert np.isnan(sv_c["energy"])
+
+    # Case D: Matching partial 50% coverage on the SAME subset (MissShort vs CurPartEW on energy & water) -> valid!
+    sv_d = simulator.savings_vs_current(res_a[0], res_b[0])
+    # Energy Medium: MissShort=16, CurPartEW=8 -> (16 - 8)/16 = 0.5; Water Medium: 40 -> 20 = 0.5; Carbon unequal (0.5 vs 1.0) -> NaN
+    assert np.isnan(sv_d["carbon"])
+    assert sv_d["energy"] == pytest.approx(0.50)
+    assert sv_d["water"] == pytest.approx(0.50)
+
+
+def test_simulator_duplicate_task_keys_extreme_overflow_and_tiny_volumes():
+    """Verify MED-2 (duplicate task_key across lengths), LOW-1 (overflow guard),
+    and LOW-2 (tiny fractional query volume formatting)."""
+    base = {
+        "SnapshotDate": "2026-10-15",
+        "API ID": "dup-api",
+        "Company": "TestCo",
+        "Size": "Small",
+        "Hardware": "DGX A100",
+        "Host": "Azure",
+        "ContextWindow": "128k",
+        "MedianTokens/s": 100.0,
+        "First AnswerToken (s)": 1.0,
+        "CIF": 0.25,
+    }
+    # M_Short wins coding at Short (c=0.5, q=90); M_XLong wins coding at Extra Long (c=5.0, q=90)
+    rows = [
+        {**base, "Model": "M_Short", "length": "Short", "Query Length": 300,
+         "LiveCodeBench (Coding)": 90.0, "Mean Combined Carbon (gCO2e)": 0.5, "Std Combined Carbon (gCO2e)": 0.05,
+         "Mean Combined Energy (Wh)": 2.0, "Std Combined Energy (Wh)": 0.2,
+         "Mean Combined Water (Site & Source, mL)": 5.0, "Std Combined Water (Site & Source, mL)": 0.5},
+        {**base, "Model": "M_Short", "length": "Extra Long", "Query Length": 2000,
+         "LiveCodeBench (Coding)": 70.0, "Mean Combined Carbon (gCO2e)": 10.0, "Std Combined Carbon (gCO2e)": 1.0,
+         "Mean Combined Energy (Wh)": 40.0, "Std Combined Energy (Wh)": 4.0,
+         "Mean Combined Water (Site & Source, mL)": 100.0, "Std Combined Water (Site & Source, mL)": 10.0},
+        {**base, "Model": "M_XLong", "length": "Short", "Query Length": 300,
+         "LiveCodeBench (Coding)": 70.0, "Mean Combined Carbon (gCO2e)": 2.0, "Std Combined Carbon (gCO2e)": 0.2,
+         "Mean Combined Energy (Wh)": 8.0, "Std Combined Energy (Wh)": 0.8,
+         "Mean Combined Water (Site & Source, mL)": 20.0, "Std Combined Water (Site & Source, mL)": 2.0},
+        {**base, "Model": "M_XLong", "length": "Extra Long", "Query Length": 2000,
+         "LiveCodeBench (Coding)": 90.0, "Mean Combined Carbon (gCO2e)": 5.0, "Std Combined Carbon (gCO2e)": 0.5,
+         "Mean Combined Energy (Wh)": 20.0, "Std Combined Energy (Wh)": 2.0,
+         "Mean Combined Water (Site & Source, mL)": 50.0, "Std Combined Water (Site & Source, mL)": 5.0},
+    ]
+    eco = EcoData(pd.DataFrame(rows), Path("dup_task.csv"))
+    eng = DecisionEngine(eco)
+
+    dup_lines = [
+        simulator.TaskLine("coding", 0.5, "Short"),
+        simulator.TaskLine("coding", 0.5, "Extra Long"),
+    ]
+    res = simulator.simulate(
+        eco, eng,
+        requests_per_day=100,
+        operating_days_per_month=20,
+        lines=dup_lines,
+        current_model="M_XLong",
+        conservative=0.95,
+        aggressive=0.85,
+    )
+    cons = res[1]
+    assert cons.allocation == {"coding (Short)": "M_Short", "coding (Extra Long)": "M_XLong"}
+    assert cons.line_allocations == ["M_Short", "M_XLong"]
+    assert list(cons.trace["model"]) == ["M_Short", "M_XLong"]
+    # 100/day * 20 days * 12 = 24,000/yr -> 12,000 Short (0.5 g) + 12,000 Extra Long (5.0 g) = 6 + 60 = 66.0 kg
+    assert cons.annual_carbon_kg == pytest.approx(66.0)
+
+    # LOW-1: Extreme finite volumes exceeding float range raise clean ValueError (never OverflowError)
+    with pytest.raises(ValueError, match="finite floating-point range"):
+        simulator.simulate(
+            eco, eng, requests_per_day=1e308, operating_days_per_month=30,
+            lines=[simulator.TaskLine("coding", 1.0, "Short")], current_model="M_Short",
+        )
+    with pytest.raises(ValueError, match="finite floating-point range"):
+        simulator.simulate(
+            eco, eng, volume_per_month=1e308, operating_days_per_month=20,
+            lines=[simulator.TaskLine("coding", 1.0, "Short")], current_model="M_Short",
+        )
+
+    # LOW-2: Tiny fractional daily volume does not falsely round to 0
+    tiny_lines = [
+        simulator.TaskLine("coding", 1 / 3, "Short"),
+        simulator.TaskLine("coding", 2 / 3, "Extra Long"),
+    ]
+    res_tiny = simulator.simulate(
+        eco, eng, requests_per_day=1.0, operating_days_per_month=1.0,
+        lines=tiny_lines, current_model="M_Short",
+    )
+    assert list(res_tiny[0].trace["queries / day"]) == [0.33, 0.67]
+    assert all(q > 0 for q in res_tiny[0].trace["queries / day"])
+
+
 # ---------------------------------------------------------------- agent
 
 
