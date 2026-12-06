@@ -66,9 +66,11 @@ def tile(label: str, value: str, hint: str = "", color: str | None = None) -> No
     val_color = color or PALETTE["text_primary"]
     st.markdown(
         f"""
-        <div class="eco-card">
-          <div class="eco-tile-label">{label}</div>
-          <div class="eco-tile-value" style="color:{val_color};">{value}</div>
+        <div class="eco-card eco-tile-card">
+          <div>
+            <div class="eco-tile-label">{label}</div>
+            <div class="eco-tile-value" style="color:{val_color};">{value}</div>
+          </div>
           <div class="eco-tile-hint">{hint}</div>
         </div>
         """,
@@ -90,9 +92,11 @@ def confidence_card(conf: dict) -> None:
     age_txt = f"{int(conf['age_days'])}d age" if np.isfinite(conf["age_days"]) else "age n/a"
     st.markdown(
         f"""
-        <div class="eco-card">
-          <div class="eco-tile-label">Data confidence</div>
-          <div style="margin-top:8px;">{confidence_badge(conf['badge'])}</div>
+        <div class="eco-card eco-tile-card">
+          <div>
+            <div class="eco-tile-label">Data confidence</div>
+            <div style="margin-top:8px;">{confidence_badge(conf['badge'])}</div>
+          </div>
           <div class="eco-tile-hint" style="margin-top:8px;">
             coverage {conf['coverage']:.0%} · {rel_std_txt} std · {age_txt}
           </div>

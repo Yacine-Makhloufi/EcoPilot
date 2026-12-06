@@ -7,6 +7,8 @@ and handoff to `EcoSimulator`).
 
 from __future__ import annotations
 
+import html
+
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -44,6 +46,13 @@ EXAMPLES = {
     "Plan and book the cheapest 3-stop itinerary using the travel API.": "tool_use",
     "Draft a friendly out-of-office email for next week.": "general",
 }
+
+QUICK_PRESETS: tuple[tuple[str, str], ...] = (
+    ("💻 Coding", "Write a Python function that sorts a list of objects by date."),
+    ("🧠 Reasoning", "Diagnose why our deployment pipeline became slow after the migration."),
+    ("📐 Math", "Solve this integral and show every step: ∫ x·e^x dx."),
+    ("🤖 Agents", "Plan and book the cheapest 3-stop itinerary using the travel API."),
+)
 
 _REJECTION_CATEGORIES = (
     "All",
@@ -109,6 +118,56 @@ def _metric_value_for(cand: Candidate, metric: str) -> float:
     }[metric]
 
 
+def _select_preset(prompt_text: str) -> None:
+    st.session_state["router_task_text_input"] = prompt_text
+    st.session_state["router_task_text"] = prompt_text
+    st.session_state["_router_last_preset"] = prompt_text
+    st.session_state["router_preset_select"] = (
+        prompt_text if prompt_text in EXAMPLES else "(custom input)"
+    )
+
+
+def _reset_optional_constraints() -> None:
+    for k in ("r_use_ttft", "r_use_floor", "r_use_budget", "r_use_cw"):
+        st.session_state[k] = False
+
+
+def _render_hero_overview() -> None:
+    """First-use value proposition and three-pillar trade-off framing."""
+    st.markdown(
+        f"""
+        <div class="eco-hero" style="padding:1.25rem 1.45rem; margin-bottom:0.9rem;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.55rem;">
+            <span class="eco-pill" style="background:{PALETTE['emerald']}24; color:{PALETTE['success']}; border:1px solid {PALETTE['emerald']}55;">
+              ECOPILOT · QUALITY-CONSTRAINED GREEN ROUTING
+            </span>
+          </div>
+          <p style="color:{PALETTE['text_primary']}; font-size:1.05rem; font-weight:600; margin:0.55rem 0 0.15rem;">
+            Route every AI prompt to the lowest-footprint model that still meets your quality and speed targets.
+          </p>
+          <p style="color:{PALETTE['text_secondary']}; font-size:0.88rem; margin:0;">
+            Backed strictly by <code>DecisionEngine</code> — measured benchmarks and environmental telemetry, never imputed and without fabricated USD pricing.
+          </p>
+          <div class="eco-pillar-grid">
+            <div class="eco-pillar">
+              <div class="eco-pillar-title">1 · Quality &amp; Latency Gate (Stage 1)</div>
+              <div class="eco-pillar-body">Enforces task benchmark coverage, quality bar, optional TTFT cap, and environmental budget before ranking.</div>
+            </div>
+            <div class="eco-pillar">
+              <div class="eco-pillar-title">2 · Footprint Optimisation (Stage 2)</div>
+              <div class="eco-pillar-body">Ranks eligible models using log-normalised impact (CO₂e, Wh, or Water), quality, and latency weights.</div>
+            </div>
+            <div class="eco-pillar">
+              <div class="eco-pillar-title">3 · Verified Savings &amp; Scale</div>
+              <div class="eco-pillar-body">Quantifies savings against the strongest eligible option or your current baseline, ready to scale in EcoSimulator.</div>
+            </div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render() -> None:
     data = get_data()
     engine = get_engine()
@@ -116,38 +175,49 @@ def render() -> None:
         st.stop()
 
     st.title("Smart Router")
-    st.caption(
-        "Which model should handle this workload — meeting your quality and latency "
-        "requirements with the lowest environmental cost? Backed strictly by "
-        "DecisionEngine."
-    )
+    _render_hero_overview()
     data_banner(data)
 
     # ------------------------------------------------------------------ A. Main Router Panel
+    default_example = list(EXAMPLES)[0]
+    if "router_task_text_input" not in st.session_state:
+        st.session_state["router_task_text_input"] = st.session_state.get(
+            "router_task_text", st.session_state.get("task_text", default_example)
+        )
+
     with st.container(border=True):
         col_in, col_cfg = st.columns([3, 2])
 
         with col_in:
+            st.markdown("**1 · Describe your task**")
+            for row_start in (0, 2):
+                qp_cols = st.columns(2)
+                for offset in (0, 1):
+                    idx = row_start + offset
+                    qp_label, qp_prompt = QUICK_PRESETS[idx]
+                    if qp_cols[offset].button(qp_label, key=f"r_qp_{idx}", width="stretch"):
+                        _select_preset(qp_prompt)
+
             preset = st.selectbox(
                 "Load example prompt (optional)",
                 ["(custom input)"] + list(EXAMPLES),
                 index=0,
-                help="Pick a sample task prompt to auto-fill the text area below.",
+                key="router_preset_select",
+                help="Pick any sample task prompt across all seven EcoPilot task families.",
             )
             if preset != "(custom input)" and st.session_state.get("_router_last_preset") != preset:
-                st.session_state["router_task_text"] = preset
-                st.session_state["_router_last_preset"] = preset
+                _select_preset(preset)
 
-            default_example = list(EXAMPLES)[0]
             task_text = st.text_area(
                 "Your task (classified automatically — you can override)",
-                value=st.session_state.get("router_task_text", st.session_state.get("task_text", default_example)),
                 height=105,
                 key="router_task_text_input",
+                placeholder="Paste or describe your AI task (e.g. 'Debug a failing pytest fixture' or 'Summarise a 30-page contract')…",
                 help="Describe the request to classify it into an EcoPilot task family.",
             )
             st.session_state["router_task_text"] = task_text
 
+            clean_text = task_text.strip()
             detected_key, det_conf = classify_text(task_text)
             override = st.selectbox(
                 "Task type",
@@ -158,11 +228,19 @@ def render() -> None:
                 ),
             )
             task = TASKS[override]
-            if override != detected_key:
+            if not clean_text:
+                st.info(
+                    "Prompt input is blank — evaluating with **General assistance** (`intelligence_index`) fallback, "
+                    "or choose a specific task type above."
+                )
+            elif override != detected_key:
                 st.caption(f"Manual override: **{task.label}** (auto-detected: {TASKS[detected_key].label})")
+            elif det_conf:
+                st.caption(f"Auto-classified: **{task.label}** ({det_conf:.0%} keyword match)")
             else:
-                conf_txt = f" ({det_conf:.0%} keyword match)" if det_conf else " (default general)"
-                st.caption(f"Auto-classified: **{task.label}**{conf_txt}")
+                st.caption(
+                    f"Auto-classified: **{task.label}** (no domain keyword matched — defaulted to General assistance)"
+                )
 
             current_model = st.selectbox(
                 "Baseline model you use today (optional)",
@@ -172,6 +250,7 @@ def render() -> None:
             )
 
         with col_cfg:
+            st.markdown("**2 · Set priorities & constraints**")
             metric = st.radio(
                 "Environmental metric",
                 list(ENV_METRICS),
@@ -256,6 +335,21 @@ def render() -> None:
                 f"Quality {w_qual / w_sum:.0%} · Latency {w_lat / w_sum:.0%}"
             )
 
+        has_opt_constraints = bool(use_ttft or use_floor or use_budget or use_custom_w)
+        p_left, p_mid, p_right = st.columns([2, 2, 3])
+        with p_left:
+            st.button("⚡ Evaluate & route", type="primary", width="stretch", key="router_eval_btn")
+        with p_mid:
+            st.button(
+                "↺ Reset constraints",
+                on_click=_reset_optional_constraints,
+                width="stretch",
+                disabled=not has_opt_constraints,
+                key="router_reset_constraints_btn",
+            )
+        with p_right:
+            st.caption("Recommendations update automatically whenever inputs or constraints change.")
+
     st.divider()
 
     # ------------------------------------------------------------------ Recommend (Single Source of Truth)
@@ -280,6 +374,7 @@ def render() -> None:
             "No eligible model satisfies all active Stage-1 constraints. "
             "Relax the quality bar, TTFT latency limit, or environmental budget below."
         )
+        _render_empty_eligible_recovery(rec, has_opt_constraints)
         _render_applied_constraints(rec)
         _render_pricing_disclosure()
         _render_rejected_section(rec)
@@ -301,6 +396,7 @@ def render() -> None:
         f"**Recommended:** **{best.model}** ({best.company} · {best.size or 'n/a'} · "
         f"Host `{best.host or 'n/a'}` · Benchmark `{rec.benchmark_key}` · Snapshot `{best.snapshot or 'n/a'}`)"
     )
+    _render_winner_rationale(best, cur, rec, task.label, m_label, unit_short, bool(custom_weights))
 
     # Row 1: Quality, Baseline Savings, Confidence
     r1c1, r1c2, r1c3, r1c4 = st.columns(4)
@@ -368,31 +464,34 @@ def render() -> None:
     _render_pricing_disclosure()
 
     # ------------------------------------------------------------------ F. Scale in EcoSimulator CTA
-    act_l, act_r = st.columns([2, 3])
-    with act_l:
-        if st.button("🏢 Scale in EcoSimulator", type="primary", width="stretch"):
-            st.session_state["sim_prefill"] = {
-                "task_key": task.key,
-                "length": length,
-                "metric": metric,
-                "profile": rec.profile,
-                "current_model": cur.model if cur is not None else (qb.model if qb is not None else best.model),
-                "recommended_model": best.model,
-                "threshold_pct": int(threshold_pct),
-                "max_ttft_s": float(max_ttft) if use_ttft else None,
-                "max_impact": float(max_imp) if use_budget else None,
-            }
-            st.session_state["sim_prefill_pending"] = True
-            nav_pages = st.session_state.get("_nav_pages", {})
-            if "simulator" in nav_pages:
-                st.switch_page(nav_pages["simulator"])
-            else:
-                st.info("Saved configuration to `st.session_state['sim_prefill']` for EcoSimulator.")
-    with act_r:
-        st.caption(
-            "Transfers this task category, output length, baseline model, metric, and "
-            "constraints directly into EcoSimulator without altering unrelated defaults."
-        )
+    with st.container(border=True):
+        act_l, act_r = st.columns([2, 3])
+        with act_l:
+            if st.button("🏢 Scale in EcoSimulator", type="primary", width="stretch"):
+                st.session_state["sim_prefill"] = {
+                    "task_key": task.key,
+                    "length": length,
+                    "metric": metric,
+                    "profile": rec.profile,
+                    "current_model": cur.model if cur is not None else (qb.model if qb is not None else best.model),
+                    "recommended_model": best.model,
+                    "threshold_pct": int(threshold_pct),
+                    "max_ttft_s": float(max_ttft) if use_ttft else None,
+                    "max_impact": float(max_imp) if use_budget else None,
+                }
+                st.session_state["sim_prefill_pending"] = True
+                nav_pages = st.session_state.get("_nav_pages", {})
+                if "simulator" in nav_pages:
+                    st.switch_page(nav_pages["simulator"])
+                else:
+                    st.info("Saved configuration to `st.session_state['sim_prefill']` for EcoSimulator.")
+        with act_r:
+            handoff_base = cur.model if cur is not None else (qb.model if qb is not None else best.model)
+            st.markdown("**Ready to quantify team or organisational savings?**")
+            st.caption(
+                f"Transfers **{task.label}** (`{length}`), metric **{m_label}**, baseline **{handoff_base}**, "
+                "and active constraints directly into EcoSimulator without altering unrelated defaults."
+            )
 
     # ------------------------------------------------------------------ C. Alternatives & Trade-offs
     section(
@@ -427,23 +526,21 @@ def render() -> None:
     comp_cands = rec.ranked[:6]
     comp_rows = []
     for idx, c in enumerate(comp_cands):
-        role = "Recommended" if idx == 0 else f"Alternative #{idx}"
+        role = "★ Winner" if idx == 0 else f"#{idx}"
         if c.model == current_model:
-            role += " (Your baseline)"
+            role += " (Base)"
         sv_vs_best = DecisionEngine.savings(c, best, metric)
         sv_txt = "0%" if idx == 0 else _fmt_saving(sv_vs_best, "winner")[0]
         comp_rows.append({
-            "role": role,
+            "rank": role,
             "model": c.model,
-            "company": c.company,
-            f"quality ({rec.benchmark_key})": round(c.quality, 1) if np.isfinite(c.quality) else None,
-            "carbon (gCO₂e)": round(c.carbon_gco2e, 4) if np.isfinite(c.carbon_gco2e) else None,
-            "energy (Wh)": round(c.energy_wh, 4) if np.isfinite(c.energy_wh) else None,
-            "water (mL)": round(c.water_ml, 2) if np.isfinite(c.water_ml) else None,
-            "TTFT (s)": round(c.ttft_s, 2) if np.isfinite(c.ttft_s) else None,
-            "Pareto status": "Frontier" if bool(p_mask.get(c.model, False)) else "Dominated",
-            "Stage-2 score": round(c.score, 3) if np.isfinite(c.score) else None,
-            f"vs recommended ({m_short(metric).lower()})": sv_txt,
+            "quality": round(c.quality, 1) if np.isfinite(c.quality) else None,
+            "carbon (g)": round(c.carbon_gco2e, 3) if np.isfinite(c.carbon_gco2e) else None,
+            "energy (Wh)": round(c.energy_wh, 3) if np.isfinite(c.energy_wh) else None,
+            "water (mL)": round(c.water_ml, 1) if np.isfinite(c.water_ml) else None,
+            "TTFT (s)": round(c.ttft_s, 1) if np.isfinite(c.ttft_s) else None,
+            "Pareto": "Frontier" if bool(p_mask.get(c.model, False)) else "Dominated",
+            f"vs winner": sv_txt,
         })
     st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
 
@@ -612,6 +709,80 @@ def render() -> None:
 
 def m_short(metric: str) -> str:
     return {"carbon": "Carbon", "energy": "Energy", "water": "Water"}[metric]
+
+
+def _render_winner_rationale(
+    best: Candidate,
+    cur: Candidate | None,
+    rec: Recommendation,
+    task_label: str,
+    m_label: str,
+    unit_short: str,
+    has_custom_weights: bool,
+) -> None:
+    """Summarize why the recommended model won directly from DecisionEngine.explain()."""
+    why_lines = explain(best, rec)
+    key_points = [
+        line for line in why_lines
+        if not line.startswith("Data from the model's latest snapshot")
+    ][:4]
+    if cur is not None and cur.model != best.model:
+        cur_val = _metric_value_for(cur, rec.metric)
+        best_val = _metric_value_for(best, rec.metric)
+        cur_q_txt = f"{cur.quality:.1f}" if np.isfinite(cur.quality) else "n/a"
+        key_points.append(
+            f"Compared with your baseline ({cur.model}): quality {cur_q_txt} -> "
+            f"{best.quality:.1f}, {m_label.lower()} {_fmt_num(cur_val, unit_short)} -> "
+            f"{_fmt_num(best_val, unit_short)}."
+        )
+    profile_lbl = PRIORITY_PROFILES[rec.profile]["label"] + (
+        " (custom weights)" if has_custom_weights else ""
+    )
+    items_html = "".join(f"<li>{html.escape(pt)}</li>" for pt in key_points)
+    st.markdown(
+        f"""
+        <div class="eco-card-selected" style="margin:0.35rem 0 0.85rem;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+            <span style="font-weight:700; color:{PALETTE['text_primary']}; font-size:0.95rem;">
+              Why {html.escape(best.model)} was selected
+            </span>
+            <span class="eco-pill" style="background:{PALETTE['emerald']}22; color:{PALETTE['success']}; border:1px solid {PALETTE['emerald']}55;">
+              {html.escape(task_label)} · {html.escape(rec.length)} · {html.escape(m_label)} · {html.escape(profile_lbl)}
+            </span>
+          </div>
+          <ul class="eco-rationale-list">{items_html}</ul>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_empty_eligible_recovery(rec: Recommendation, has_opt_constraints: bool) -> None:
+    """Show why all models failed Stage 1 and provide a clean reset path."""
+    counts: dict[str, int] = {}
+    for c in rec.rejected:
+        cat = _classify_rejection(c.rejection_reasons)
+        counts[cat] = counts.get(cat, 0) + 1
+    if counts:
+        chips = " ".join(
+            f"<span class='eco-pill' style='background:{PALETTE['warning']}20;"
+            f"color:{PALETTE['warning']};border:1px solid {PALETTE['warning']}55;"
+            f"margin-right:0.35rem;'>{html.escape(cat)}: {n}</span>"
+            for cat, n in sorted(counts.items(), key=lambda kv: -kv[1])
+        )
+        st.markdown(
+            f"<div class='eco-card' style='margin:0.5rem 0 0.75rem;'>"
+            f"<div class='eco-tile-label' style='margin-bottom:0.45rem;'>Eliminated candidates by rule ({len(rec.rejected)} rejected)</div>"
+            f"<div>{chips}</div></div>",
+            unsafe_allow_html=True,
+        )
+    if has_opt_constraints:
+        st.button(
+            "↺ Clear optional constraints",
+            on_click=_reset_optional_constraints,
+            type="primary",
+            key="router_recover_reset_btn",
+        )
 
 
 def _render_pricing_disclosure() -> None:

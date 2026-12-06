@@ -616,6 +616,60 @@ def test_methodology_page_profile_weights_match_engine():
     assert "| Quality | 0.25 |" not in md_text
 
 
+def test_router_landing_polish_presets_empty_input_recovery_and_equivalence(data, engine):
+    """Milestone 4.5: verify hero trade-off framing, preset button state sync,
+    empty prompt fallback message, zero-eligible constraint recovery, and
+    identical DecisionEngine recommendation parity."""
+    from streamlit.testing.v1 import AppTest
+
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=60).run()
+    assert not at.exception
+
+    # Default coding recommendation must match DecisionEngine identically
+    expected = engine.recommend(
+        "coding", length="Medium", metric="carbon", profile="green", threshold_ratio=0.9
+    )
+    assert expected.best is not None
+    md_all = "\n".join(m.value for m in at.markdown)
+    succ_all = "\n".join(s.value for s in at.success)
+    assert "eco-pillar-grid" in md_all
+    assert f"Why {expected.best.model} was selected" in md_all
+    assert expected.best.model in succ_all
+
+    # Clicking Math quick-preset button updates text area & recommendation
+    math_btn = [b for b in at.button if "Math" in b.label][0]
+    math_btn.click().run()
+    assert not at.exception
+    expected_math = engine.recommend(
+        "math", length="Medium", metric="carbon", profile="green", threshold_ratio=0.9
+    )
+    assert expected_math.best is not None
+    assert expected_math.best.model in "\n".join(s.value for s in at.success)
+    assert "integral" in at.session_state["router_task_text"].lower()
+
+    # Empty/whitespace prompt gives informative fallback guidance without crash
+    ta = [t for t in at.text_area if t.key == "router_task_text_input"][0]
+    ta.set_value("   ").run()
+    assert not at.exception
+    assert any("Prompt input is blank" in i.value for i in at.info)
+
+    # Impossible budget shows rejection breakdown and recovery button clears it
+    cb_bud = [cb for cb in at.checkbox if cb.label == "Environmental budget cap"][0]
+    cb_bud.set_value(True).run()
+    num_bud = [n for n in at.number_input if "Max " in n.label][0]
+    num_bud.set_value(0.001).run()
+    assert not at.exception
+    assert len(at.error) >= 1
+    assert any("Eliminated candidates by rule" in m.value for m in at.markdown)
+
+    rec_reset = [b for b in at.button if "Clear optional constraints" in b.label][0]
+    rec_reset.click().run()
+    assert not at.exception
+    assert len(at.error) == 0
+    assert len(at.success) == 1
+
+
 # ---------------------------------------------------------------- simulator
 
 

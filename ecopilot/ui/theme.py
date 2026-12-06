@@ -125,6 +125,12 @@ h1, h2, h3, h4 {{
   padding: 14px 16px;
   height: 100%;
 }}
+.eco-tile-card {{
+  min-height: 132px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}}
 .eco-card-selected {{
   background-color: var(--eco-card-hover);
   border: 2px solid var(--eco-emerald);
@@ -181,6 +187,37 @@ h1, h2, h3, h4 {{
   font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.02em;
+}}
+.eco-pillar-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.9rem;
+}}
+.eco-pillar {{
+  background-color: rgba(13, 27, 22, 0.85);
+  border: 1px solid var(--eco-border);
+  border-top: 2px solid var(--eco-emerald);
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+}}
+.eco-pillar-title {{
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--eco-text);
+}}
+.eco-pillar-body {{
+  font-size: 0.82rem;
+  color: var(--eco-text-2);
+  margin-top: 0.25rem;
+  line-height: 1.4;
+}}
+.eco-rationale-list {{
+  margin: 0.45rem 0 0 1.1rem;
+  padding: 0;
+  color: var(--eco-text-2);
+  font-size: 0.9rem;
+  line-height: 1.5;
 }}
 
 /* Audit & HTML tables */
